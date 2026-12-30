@@ -206,6 +206,8 @@ export function ControlPanel({
   const behaviorPresetLabel = t.presets[behaviorPreset];
   const cameraLabel = t.cameraModes[cameraMode];
 
+  const fpsText = stats.frameMs > 0 ? stats.fps.toFixed(1) : '--';
+
   if (!isOpen) {
     return (
       <div className="panel-toggle-wrap">
@@ -227,7 +229,7 @@ export function ControlPanel({
             </svg>
           </span>
           <span>Settings</span>
-          <span className="panel-open-fps">{stats.fps} FPS</span>
+          <span className="panel-open-fps">{fpsText} FPS</span>
         </button>
       </div>
     );
@@ -248,7 +250,7 @@ export function ControlPanel({
                 strokeLinejoin="round"
               />
             </svg>
-            <span>FPS: {stats.fps}</span>
+            <span>FPS: {fpsText}</span>
           </div>
           <button
             type="button"

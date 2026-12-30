@@ -12,8 +12,9 @@ export function StatusBar({ stats }: StatusBarProps) {
       <span>Predator: {stats.predatorCount}</span>
       <span className="status-sep">|</span>
       <span>
-        FPS: {stats.fps} ({stats.frameMs.toFixed(1)} ms · CPU{' '}
-        {stats.cpuMs.toFixed(1)} ms)
+        {stats.frameMs > 0
+          ? `FPS: ${stats.fps.toFixed(1)} (${stats.frameMs.toFixed(1)} ms · CPU ${stats.cpuMs.toFixed(1)} ms)`
+          : 'FPS: --'}
       </span>
       <span className="status-sep">|</span>
       <span>Renderer: {stats.rendererLabel}</span>

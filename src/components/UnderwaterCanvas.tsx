@@ -7,6 +7,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { MAX_BOIDS, MAX_PREDATORS } from '../constants/presets';
 import { BoidsEngine } from '../core/boidsEngine';
+import { FpsMeter } from '../core/fpsMeter';
 import {
   createUnderwaterEnvironment,
   getFogDensity,
@@ -286,24 +287,38 @@ export function UnderwaterCanvas({
     resizeObserver.observe(container);
 
     let rafId = 0;
+    const fpsMeter = new FpsMeter();
     let lastFrameTime = performance.now();
-    let fpsWindowStart = lastFrameTime;
+    fpsMeter.reset(lastFrameTime);
     let elapsed = 0;
-    let frameCounter = 0;
-    let cpuMsSum = 0;
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        const now = performance.now();
+        lastFrameTime = now;
+        fpsMeter.reset(now);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const stallTimer = window.setInterval(() => {
+      if (document.hidden) return;
+      const stalled = fpsMeter.checkStall();
+      if (stalled) {
+        onStatsRef.current({
+          ...stalled,
+          boidsCount: engine.boidCount,
+          predatorCount: engine.predatorCount,
+          rendererLabel,
+        });
+      }
+    }, 500);
 
     const animate = () => {
       rafId = requestAnimationFrame(animate);
       const frameStart = performance.now();
       const deltaMs = frameStart - lastFrameTime;
       lastFrameTime = frameStart;
-
-      // Reset FPS window after background-tab suspension so stale pauses never corrupt stats
-      if (deltaMs > 1000) {
-        fpsWindowStart = frameStart;
-        frameCounter = 0;
-        cpuMsSum = 0;
-      }
 
       const dt = Math.min(Math.max(deltaMs * 0.001, 0.001), 0.05);
       elapsed += dt;
@@ -504,20 +519,10 @@ export function UnderwaterCanvas({
       }
 
       const frameEnd = performance.now();
-      cpuMsSum += frameEnd - frameStart;
-      frameCounter++;
-      const windowMs = frameEnd - fpsWindowStart;
-      if (windowMs >= 250 && frameCounter > 0) {
-        const fps = Math.max(0, Math.round((frameCounter * 1000) / windowMs));
-        const frameMs = Number((windowMs / frameCounter).toFixed(1));
-        const cpuMs = Number((cpuMsSum / frameCounter).toFixed(1));
-        fpsWindowStart = frameEnd;
-        frameCounter = 0;
-        cpuMsSum = 0;
+      const sample = fpsMeter.recordFrame(frameEnd - frameStart, frameEnd);
+      if (sample) {
         onStatsRef.current({
-          fps,
-          frameMs,
-          cpuMs,
+          ...sample,
           boidsCount: bCount,
           predatorCount: pCount,
           rendererLabel,
@@ -529,6 +534,8 @@ export function UnderwaterCanvas({
 
     return () => {
       cancelAnimationFrame(rafId);
+      window.clearInterval(stallTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       resizeObserver.disconnect();
       controls.dispose();
       environment.dispose();

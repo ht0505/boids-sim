@@ -60,8 +60,8 @@ export function App() {
   const [resetToken, setResetToken] = useState(0);
 
   const [stats, setStats] = useState<SimulationStats>({
-    fps: 60,
-    frameMs: 16.7,
+    fps: 0,
+    frameMs: 0,
     cpuMs: 0,
     boidsCount: initial.envParams.fishCount,
     predatorCount: initial.envParams.predatorCount,
@@ -160,6 +160,16 @@ export function App() {
   const handleRendererModeChange = useCallback((nextMode: RendererMode) => {
     setFallbackNotice(null);
     setRendererMode(nextMode);
+    setStats((prev) => ({
+      ...prev,
+      fps: 0,
+      frameMs: 0,
+      cpuMs: 0,
+      rendererLabel:
+        nextMode === 'webgpu'
+          ? 'WebGPU Compute (Three.js)'
+          : 'WebGL2 (Three.js)',
+    }));
     if (nextMode === 'webgl2') {
       setEnvParams((prev) =>
         prev.fishCount > MAX_BOIDS_WEBGL2
