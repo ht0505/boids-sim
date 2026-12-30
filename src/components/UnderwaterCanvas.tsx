@@ -1,0 +1,424 @@
+import { useEffect, useRef } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { MAX_BOIDS, MAX_PREDATORS } from '../constants/presets';
+import { BoidsEngine } from '../core/boidsEngine';
+import {
+  createUnderwaterEnvironment,
+  getFogDensity,
+} from '../core/environment';
+import { createKampachiAsset, createSardineAsset } from '../core/fishGeometry';
+import type {
+  BehaviorParams,
+  CameraMode,
+  EnvironmentParams,
+  GraphicsSettings,
+  SimulationStats,
+} from '../types/simulation';
+
+interface UnderwaterCanvasProps {
+  behaviorParams: BehaviorParams;
+  envParams: EnvironmentParams;
+  graphics: GraphicsSettings;
+  cameraMode: CameraMode;
+  resetToken: number;
+  onStatsUpdate: (stats: SimulationStats) => void;
+}
+
+export function UnderwaterCanvas({
+  behaviorParams,
+  envParams,
+  graphics,
+  cameraMode,
+  resetToken,
+  onStatsUpdate,
+}: UnderwaterCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const behaviorRef = useRef(behaviorParams);
+  const envRef = useRef(envParams);
+  const graphicsRef = useRef(graphics);
+  const cameraModeRef = useRef(cameraMode);
+  const onStatsRef = useRef(onStatsUpdate);
+  const engineRef = useRef<BoidsEngine | null>(null);
+
+  useEffect(() => {
+    behaviorRef.current = behaviorParams;
+  }, [behaviorParams]);
+
+  useEffect(() => {
+    envRef.current = envParams;
+    engineRef.current?.setCounts(envParams.fishCount, envParams.predatorCount);
+  }, [envParams]);
+
+  useEffect(() => {
+    graphicsRef.current = graphics;
+  }, [graphics]);
+
+  useEffect(() => {
+    cameraModeRef.current = cameraMode;
+  }, [cameraMode]);
+
+  useEffect(() => {
+    onStatsRef.current = onStatsUpdate;
+  }, [onStatsUpdate]);
+
+  const initialResetSkipped = useRef(false);
+  useEffect(() => {
+    if (!initialResetSkipped.current) {
+      initialResetSkipped.current = true;
+      return;
+    }
+    engineRef.current?.reset();
+  }, [resetToken]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    const isWebGL2 = renderer.capabilities.isWebGL2;
+    const rendererLabel = isWebGL2 ? 'WebGL2 (Three.js)' : 'WebGL (Three.js)';
+
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.shadowMap.enabled = graphicsRef.current.shadows;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const initialW = Math.max(container.clientWidth, 1);
+    const initialH = Math.max(container.clientHeight, 1);
+    const initialDpr = Math.min(graphicsRef.current.dpr, 2.5);
+    renderer.setPixelRatio(initialDpr);
+    renderer.setSize(initialW, initialH, false);
+
+    const scene = new THREE.Scene();
+
+    const camera = new THREE.PerspectiveCamera(
+      46,
+      initialW / initialH,
+      0.5,
+      480,
+    );
+    camera.position.set(0, -4.0, 54);
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.target.set(0, 2.4, 0);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.enablePan = true;
+    controls.minDistance = 14;
+    controls.maxDistance = 125;
+    controls.minPolarAngle = Math.PI * 0.14;
+    controls.maxPolarAngle = Math.PI * 0.84;
+    controls.update();
+
+    const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(initialDpr);
+    composer.setSize(initialW, initialH);
+
+    const renderPass = new RenderPass(scene, camera);
+    composer.addPass(renderPass);
+
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(initialW, initialH),
+      0.28,
+      0.52,
+      0.8,
+    );
+    composer.addPass(bloomPass);
+
+    const outputPass = new OutputPass();
+    composer.addPass(outputPass);
+
+    const environment = createUnderwaterEnvironment(scene, renderer);
+    environment.applySettings(envRef.current, graphicsRef.current);
+
+    const engine = new BoidsEngine(
+      envRef.current.fishCount,
+      envRef.current.predatorCount,
+    );
+    engineRef.current = engine;
+
+    // Sardine InstancedMesh with continuous phase, burst-and-glide amplitude, and spine turn bend
+    const sardineAsset = createSardineAsset();
+    const sardinePhaseAttr = new THREE.InstancedBufferAttribute(
+      engine.swimPhase,
+      1,
+    );
+    const sardineAmpAttr = new THREE.InstancedBufferAttribute(
+      engine.swimAmp,
+      1,
+    );
+    const sardineBendAttr = new THREE.InstancedBufferAttribute(
+      engine.turnBend,
+      1,
+    );
+    sardinePhaseAttr.setUsage(THREE.DynamicDrawUsage);
+    sardineAmpAttr.setUsage(THREE.DynamicDrawUsage);
+    sardineBendAttr.setUsage(THREE.DynamicDrawUsage);
+    sardineAsset.geometry.setAttribute('aPhase', sardinePhaseAttr);
+    sardineAsset.geometry.setAttribute('aSwimAmp', sardineAmpAttr);
+    sardineAsset.geometry.setAttribute('aTurnBend', sardineBendAttr);
+
+    const sardineMesh = new THREE.InstancedMesh(
+      sardineAsset.geometry,
+      sardineAsset.material,
+      MAX_BOIDS,
+    );
+    sardineMesh.customDepthMaterial = sardineAsset.depthMaterial;
+    sardineMesh.frustumCulled = false;
+    sardineMesh.castShadow = graphicsRef.current.shadows;
+    sardineMesh.receiveShadow = graphicsRef.current.shadows;
+    sardineMesh.count = engine.boidCount;
+    sardineMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    scene.add(sardineMesh);
+
+    // Kampachi predator InstancedMesh
+    const kampachiAsset = createKampachiAsset();
+    const predPhaseAttr = new THREE.InstancedBufferAttribute(
+      engine.predSwimPhase,
+      1,
+    );
+    const predAmpAttr = new THREE.InstancedBufferAttribute(
+      engine.predSwimAmp,
+      1,
+    );
+    const predBendAttr = new THREE.InstancedBufferAttribute(
+      engine.predTurnBend,
+      1,
+    );
+    predPhaseAttr.setUsage(THREE.DynamicDrawUsage);
+    predAmpAttr.setUsage(THREE.DynamicDrawUsage);
+    predBendAttr.setUsage(THREE.DynamicDrawUsage);
+    kampachiAsset.geometry.setAttribute('aPhase', predPhaseAttr);
+    kampachiAsset.geometry.setAttribute('aSwimAmp', predAmpAttr);
+    kampachiAsset.geometry.setAttribute('aTurnBend', predBendAttr);
+
+    const predatorMesh = new THREE.InstancedMesh(
+      kampachiAsset.geometry,
+      kampachiAsset.material,
+      MAX_PREDATORS,
+    );
+    predatorMesh.customDepthMaterial = kampachiAsset.depthMaterial;
+    predatorMesh.frustumCulled = false;
+    predatorMesh.castShadow = graphicsRef.current.shadows;
+    predatorMesh.receiveShadow = graphicsRef.current.shadows;
+    predatorMesh.count = engine.predatorCount;
+    predatorMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    scene.add(predatorMesh);
+
+    const dummyMatrix = new THREE.Matrix4();
+    const dummyPos = new THREE.Vector3();
+    const dummyQuat = new THREE.Quaternion();
+    const dummyScale = new THREE.Vector3();
+    const bankQuat = new THREE.Quaternion();
+    const lookMatrix = new THREE.Matrix4();
+    const lookTarget = new THREE.Vector3();
+    const upVec = new THREE.Vector3(0, 1, 0);
+    const zAxis = new THREE.Vector3(0, 0, 1);
+    const desiredTarget = new THREE.Vector3();
+    const prevTarget = new THREE.Vector3();
+    const deltaTarget = new THREE.Vector3();
+
+    let lastDpr = initialDpr;
+    let lastWidth = initialW;
+    let lastHeight = initialH;
+
+    const handleResize = () => {
+      const w = Math.max(container.clientWidth, 1);
+      const h = Math.max(container.clientHeight, 1);
+      const dpr = Math.min(graphicsRef.current.dpr, 2.5);
+      lastWidth = w;
+      lastHeight = h;
+      lastDpr = dpr;
+
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(w, h, false);
+      composer.setPixelRatio(dpr);
+      composer.setSize(w, h);
+      bloomPass.resolution.set(w, h);
+    };
+
+    const resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(container);
+
+    let rafId = 0;
+    let prevTime = performance.now();
+    let elapsed = 0;
+    let frameCounter = 0;
+    let fpsTimer = 0;
+    let currentFps = 60;
+
+    const animate = (now: number) => {
+      rafId = requestAnimationFrame(animate);
+
+      const rawDt = (now - prevTime) * 0.001;
+      prevTime = now;
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+      elapsed += dt;
+
+      const curEnv = envRef.current;
+      const curGraphics = graphicsRef.current;
+
+      const targetDpr = Math.min(Math.max(curGraphics.dpr, 0.5), 2.5);
+      if (Math.abs(targetDpr - lastDpr) > 0.01) {
+        lastDpr = targetDpr;
+        renderer.setPixelRatio(targetDpr);
+        renderer.setSize(lastWidth, lastHeight, false);
+        composer.setPixelRatio(targetDpr);
+        composer.setSize(lastWidth, lastHeight);
+      }
+
+      if (sardineMesh.castShadow !== curGraphics.shadows) {
+        sardineMesh.castShadow = curGraphics.shadows;
+        sardineMesh.receiveShadow = curGraphics.shadows;
+        predatorMesh.castShadow = curGraphics.shadows;
+        predatorMesh.receiveShadow = curGraphics.shadows;
+      }
+
+      engine.setCounts(curEnv.fishCount, curEnv.predatorCount);
+      engine.step(dt, behaviorRef.current);
+
+      // Sync shared optical underwater scattering uniforms identically across both fish species
+      const fogDensity = getFogDensity(curEnv.waterClarity);
+
+      sardineAsset.uniforms.uTime.value = elapsed;
+      sardineAsset.uniforms.uSunIntensity.value = curEnv.sunlightIntensity;
+      sardineAsset.uniforms.uClarity.value = curEnv.waterClarity;
+      sardineAsset.uniforms.uFogDensity.value = fogDensity;
+
+      kampachiAsset.uniforms.uTime.value = elapsed;
+      kampachiAsset.uniforms.uSunIntensity.value = curEnv.sunlightIntensity;
+      kampachiAsset.uniforms.uClarity.value = curEnv.waterClarity;
+      kampachiAsset.uniforms.uFogDensity.value = fogDensity;
+
+      const bCount = engine.boidCount;
+      sardineMesh.count = bCount;
+      for (let i = 0; i < bCount; i++) {
+        const px = engine.posX[i];
+        const py = engine.posY[i];
+        const pz = engine.posZ[i];
+        const vx = engine.velX[i];
+        const vy = engine.velY[i];
+        const vz = engine.velZ[i];
+
+        dummyPos.set(px, py, pz);
+        lookTarget.set(px - vx, py - vy, pz - vz);
+        lookMatrix.lookAt(dummyPos, lookTarget, upVec);
+        dummyQuat.setFromRotationMatrix(lookMatrix);
+
+        bankQuat.setFromAxisAngle(zAxis, engine.bank[i]);
+        dummyQuat.multiply(bankQuat);
+
+        const s = engine.scale[i];
+        dummyScale.set(s, s, s);
+        dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+        sardineMesh.setMatrixAt(i, dummyMatrix);
+      }
+      sardineMesh.instanceMatrix.needsUpdate = true;
+      sardinePhaseAttr.needsUpdate = true;
+      sardineAmpAttr.needsUpdate = true;
+      sardineBendAttr.needsUpdate = true;
+
+      const pCount = engine.predatorCount;
+      predatorMesh.count = pCount;
+      for (let p = 0; p < pCount; p++) {
+        const px = engine.predPosX[p];
+        const py = engine.predPosY[p];
+        const pz = engine.predPosZ[p];
+        const vx = engine.predVelX[p];
+        const vy = engine.predVelY[p];
+        const vz = engine.predVelZ[p];
+
+        dummyPos.set(px, py, pz);
+        lookTarget.set(px - vx, py - vy, pz - vz);
+        lookMatrix.lookAt(dummyPos, lookTarget, upVec);
+        dummyQuat.setFromRotationMatrix(lookMatrix);
+
+        bankQuat.setFromAxisAngle(zAxis, engine.predBank[p]);
+        dummyQuat.multiply(bankQuat);
+
+        const s = engine.predScale[p];
+        dummyScale.set(s, s, s);
+        dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
+        predatorMesh.setMatrixAt(p, dummyMatrix);
+      }
+      predatorMesh.instanceMatrix.needsUpdate = true;
+      predPhaseAttr.needsUpdate = true;
+      predAmpAttr.needsUpdate = true;
+      predBendAttr.needsUpdate = true;
+
+      if (cameraModeRef.current === 'followSchool') {
+        prevTarget.copy(controls.target);
+        desiredTarget.set(
+          engine.schoolCenter.x,
+          engine.schoolCenter.y + 1.5,
+          engine.schoolCenter.z,
+        );
+        controls.target.lerp(desiredTarget, 1 - Math.exp(-2.8 * dt));
+        deltaTarget.subVectors(controls.target, prevTarget);
+        camera.position.add(deltaTarget);
+      }
+
+      controls.update();
+      environment.update(elapsed, curEnv, curGraphics);
+
+      if (curGraphics.bloom) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
+
+      frameCounter++;
+      fpsTimer += rawDt;
+      if (fpsTimer >= 0.25) {
+        currentFps = Math.round(frameCounter / fpsTimer);
+        frameCounter = 0;
+        fpsTimer = 0;
+        onStatsRef.current({
+          fps: currentFps,
+          boidsCount: bCount,
+          predatorCount: pCount,
+          rendererLabel,
+        });
+      }
+    };
+
+    rafId = requestAnimationFrame(animate);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      resizeObserver.disconnect();
+      controls.dispose();
+      environment.dispose();
+
+      scene.remove(sardineMesh, predatorMesh);
+      sardineAsset.dispose();
+      kampachiAsset.dispose();
+
+      composer.dispose();
+      renderer.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  return (
+    <div ref={containerRef} className="canvas-container">
+      <canvas ref={canvasRef} className="underwater-canvas" />
+    </div>
+  );
+}

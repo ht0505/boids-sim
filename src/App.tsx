@@ -1,0 +1,153 @@
+import { useCallback, useState } from 'react';
+import { ControlPanel } from './components/ControlPanel';
+import { StatusBar } from './components/StatusBar';
+import { UnderwaterCanvas } from './components/UnderwaterCanvas';
+import {
+  BEHAVIOR_PRESETS,
+  BEHAVIOR_PRESET_ORDER,
+  GRAPHICS_PRESETS,
+  MAX_PREDATORS,
+  MIN_PREDATORS,
+  createDefaultEnvironmentParams,
+  detectInitialGraphicsPreset,
+} from './constants/presets';
+import type {
+  BehaviorParams,
+  BehaviorPresetId,
+  CameraMode,
+  EnvironmentParams,
+  GraphicsPresetId,
+  GraphicsSettings,
+  SimulationStats,
+} from './types/simulation';
+
+function createInitialState() {
+  const detectedPreset = detectInitialGraphicsPreset();
+  return {
+    graphics: { ...GRAPHICS_PRESETS[detectedPreset].settings },
+    envParams: createDefaultEnvironmentParams(detectedPreset),
+  };
+}
+
+export function App() {
+  const [initial] = useState(createInitialState);
+
+  const [behaviorPreset, setBehaviorPreset] =
+    useState<BehaviorPresetId>('baitBall');
+  const [behaviorParams, setBehaviorParams] = useState<BehaviorParams>(() => ({
+    ...BEHAVIOR_PRESETS.baitBall.params,
+  }));
+  const [envParams, setEnvParams] = useState<EnvironmentParams>(
+    initial.envParams,
+  );
+  const [graphics, setGraphics] = useState<GraphicsSettings>(initial.graphics);
+  const [cameraMode, setCameraMode] = useState<CameraMode>('freeOrbit');
+  const [resetToken, setResetToken] = useState(0);
+
+  const [stats, setStats] = useState<SimulationStats>({
+    fps: 60,
+    boidsCount: initial.envParams.fishCount,
+    predatorCount: initial.envParams.predatorCount,
+    rendererLabel: 'WebGL2 (Three.js)',
+  });
+
+  const handleBehaviorChange = useCallback((patch: Partial<BehaviorParams>) => {
+    setBehaviorPreset('custom');
+    setBehaviorParams((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleCycleBehaviorPreset = useCallback(() => {
+    setBehaviorPreset((prev) => {
+      const idx =
+        prev === 'custom' ? -1 : BEHAVIOR_PRESET_ORDER.indexOf(prev);
+      const next =
+        BEHAVIOR_PRESET_ORDER[(idx + 1) % BEHAVIOR_PRESET_ORDER.length];
+      setBehaviorParams({ ...BEHAVIOR_PRESETS[next].params });
+      return next;
+    });
+  }, []);
+
+  const handleEnvChange = useCallback((patch: Partial<EnvironmentParams>) => {
+    setEnvParams((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleAddPredator = useCallback(() => {
+    setEnvParams((prev) => ({
+      ...prev,
+      predatorCount: Math.min(MAX_PREDATORS, prev.predatorCount + 1),
+    }));
+  }, []);
+
+  const handleRemovePredator = useCallback(() => {
+    setEnvParams((prev) => ({
+      ...prev,
+      predatorCount: Math.max(MIN_PREDATORS, prev.predatorCount - 1),
+    }));
+  }, []);
+
+  const handleSelectGraphicsPreset = useCallback(
+    (preset: Exclude<GraphicsPresetId, 'custom'>) => {
+      const cfg = GRAPHICS_PRESETS[preset];
+      setGraphics({ ...cfg.settings });
+      setEnvParams((prev) => ({
+        ...prev,
+        fishCount: cfg.defaultFishCount,
+      }));
+    },
+    [],
+  );
+
+  const handleGraphicsChange = useCallback(
+    (patch: Partial<GraphicsSettings>) => {
+      setGraphics((prev) => ({
+        ...prev,
+        ...patch,
+        preset: 'custom',
+      }));
+    },
+    [],
+  );
+
+  const handleToggleCameraMode = useCallback(() => {
+    setCameraMode((prev) =>
+      prev === 'freeOrbit' ? 'followSchool' : 'freeOrbit',
+    );
+  }, []);
+
+  const handleReset = useCallback(() => {
+    setResetToken((prev) => prev + 1);
+  }, []);
+
+  return (
+    <main className="app-root">
+      <UnderwaterCanvas
+        behaviorParams={behaviorParams}
+        envParams={envParams}
+        graphics={graphics}
+        cameraMode={cameraMode}
+        resetToken={resetToken}
+        onStatsUpdate={setStats}
+      />
+      <ControlPanel
+        stats={stats}
+        behaviorParams={behaviorParams}
+        behaviorPreset={behaviorPreset}
+        envParams={envParams}
+        graphics={graphics}
+        cameraMode={cameraMode}
+        onBehaviorChange={handleBehaviorChange}
+        onCycleBehaviorPreset={handleCycleBehaviorPreset}
+        onEnvChange={handleEnvChange}
+        onAddPredator={handleAddPredator}
+        onRemovePredator={handleRemovePredator}
+        onSelectGraphicsPreset={handleSelectGraphicsPreset}
+        onGraphicsChange={handleGraphicsChange}
+        onToggleCameraMode={handleToggleCameraMode}
+        onReset={handleReset}
+      />
+      <StatusBar stats={stats} />
+    </main>
+  );
+}
+
+export default App;

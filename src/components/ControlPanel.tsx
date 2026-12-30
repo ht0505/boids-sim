@@ -1,0 +1,458 @@
+import { useState } from 'react';
+import {
+  BEHAVIOR_PRESETS,
+  GRAPHICS_PRESETS,
+  MAX_BOIDS,
+  MAX_PREDATORS,
+  MIN_BOIDS,
+  MIN_PREDATORS,
+} from '../constants/presets';
+import type {
+  BehaviorParams,
+  BehaviorPresetId,
+  CameraMode,
+  EnvironmentParams,
+  GodRayQuality,
+  GraphicsPresetId,
+  GraphicsSettings,
+  SimulationStats,
+} from '../types/simulation';
+
+interface ControlPanelProps {
+  stats: SimulationStats;
+  behaviorParams: BehaviorParams;
+  behaviorPreset: BehaviorPresetId;
+  envParams: EnvironmentParams;
+  graphics: GraphicsSettings;
+  cameraMode: CameraMode;
+  onBehaviorChange: (patch: Partial<BehaviorParams>) => void;
+  onCycleBehaviorPreset: () => void;
+  onEnvChange: (patch: Partial<EnvironmentParams>) => void;
+  onAddPredator: () => void;
+  onRemovePredator: () => void;
+  onSelectGraphicsPreset: (
+    preset: Exclude<GraphicsPresetId, 'custom'>,
+  ) => void;
+  onGraphicsChange: (patch: Partial<GraphicsSettings>) => void;
+  onToggleCameraMode: () => void;
+  onReset: () => void;
+}
+
+type PanelTab = 'behavior' | 'environment' | 'graphics';
+
+const GOD_RAY_OPTIONS: ReadonlyArray<{ value: GodRayQuality; label: string }> = [
+  { value: 'off', label: 'Off' },
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Med' },
+  { value: 'high', label: 'High' },
+];
+
+export function ControlPanel({
+  stats,
+  behaviorParams,
+  behaviorPreset,
+  envParams,
+  graphics,
+  cameraMode,
+  onBehaviorChange,
+  onCycleBehaviorPreset,
+  onEnvChange,
+  onAddPredator,
+  onRemovePredator,
+  onSelectGraphicsPreset,
+  onGraphicsChange,
+  onToggleCameraMode,
+  onReset,
+}: ControlPanelProps) {
+  const [activeTab, setActiveTab] = useState<PanelTab>('behavior');
+  // Open by default on desktop, collapsed drawer on narrow mobile screens
+  const [isOpen, setIsOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  );
+
+  const behaviorPresetLabel =
+    behaviorPreset === 'custom'
+      ? 'Custom'
+      : BEHAVIOR_PRESETS[behaviorPreset].label;
+
+  const cameraLabel =
+    cameraMode === 'freeOrbit' ? 'Free Orbit' : 'Follow School';
+
+  if (!isOpen) {
+    return (
+      <div className="panel-toggle-wrap">
+        <button
+          type="button"
+          className="glass-btn panel-open-btn"
+          onClick={() => setIsOpen(true)}
+          aria-label="Open simulation settings"
+        >
+          <span className="fps-pulse" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M3 12h4l3-7 4 14 3-7h4"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </span>
+          <span>Settings</span>
+          <span className="panel-open-fps">{stats.fps} FPS</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <aside className="control-panel" aria-label="Simulation Controls">
+      <header className="panel-header">
+        <div className="panel-title">3D BOIDS SIMULATION v1.2</div>
+        <div className="panel-header-right">
+          <div className="panel-fps" title="Frames per second">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M2 12h4l3-7 4 14 3-7h6"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>FPS: {stats.fps}</span>
+          </div>
+          <button
+            type="button"
+            className="panel-collapse-btn"
+            onClick={() => setIsOpen(false)}
+            title="Minimize panel"
+            aria-label="Minimize panel"
+          >
+            −
+          </button>
+        </div>
+      </header>
+
+      <div className="panel-tabs" role="tablist" aria-label="Control categories">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'behavior'}
+          className={`panel-tab ${activeTab === 'behavior' ? 'active' : ''}`}
+          onClick={() => setActiveTab('behavior')}
+        >
+          Behavior
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'environment'}
+          className={`panel-tab ${activeTab === 'environment' ? 'active' : ''}`}
+          onClick={() => setActiveTab('environment')}
+        >
+          Environment
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'graphics'}
+          className={`panel-tab ${activeTab === 'graphics' ? 'active' : ''}`}
+          onClick={() => setActiveTab('graphics')}
+        >
+          Graphics
+        </button>
+      </div>
+
+      {activeTab === 'behavior' && (
+        <section className="panel-section">
+          <h2 className="section-label">BEHAVIOR PARAMETERS</h2>
+
+          <SliderRow
+            label="Separation"
+            value={behaviorParams.separation}
+            displayValue={behaviorParams.separation.toFixed(1)}
+            min={0}
+            max={4}
+            step={0.1}
+            onChange={(separation) => onBehaviorChange({ separation })}
+          />
+          <SliderRow
+            label="Alignment"
+            value={behaviorParams.alignment}
+            displayValue={behaviorParams.alignment.toFixed(1)}
+            min={0}
+            max={4}
+            step={0.1}
+            onChange={(alignment) => onBehaviorChange({ alignment })}
+          />
+          <SliderRow
+            label="Cohesion"
+            value={behaviorParams.cohesion}
+            displayValue={behaviorParams.cohesion.toFixed(1)}
+            min={0}
+            max={4}
+            step={0.1}
+            onChange={(cohesion) => onBehaviorChange({ cohesion })}
+          />
+          <SliderRow
+            label="Vision Radius"
+            value={behaviorParams.visionRadius}
+            displayValue={behaviorParams.visionRadius.toFixed(1)}
+            min={5}
+            max={60}
+            step={0.5}
+            onChange={(visionRadius) => onBehaviorChange({ visionRadius })}
+          />
+          <SliderRow
+            label="Max Speed"
+            value={behaviorParams.maxSpeed}
+            displayValue={behaviorParams.maxSpeed.toFixed(1)}
+            min={1}
+            max={6}
+            step={0.1}
+            onChange={(maxSpeed) => onBehaviorChange({ maxSpeed })}
+          />
+          <SliderRow
+            label="Avoid Predator"
+            value={behaviorParams.avoidPredator}
+            displayValue={behaviorParams.avoidPredator.toFixed(1)}
+            min={0}
+            max={5}
+            step={0.1}
+            onChange={(avoidPredator) => onBehaviorChange({ avoidPredator })}
+          />
+
+          <div className="panel-divider" />
+
+          <div className="action-grid">
+            <button
+              type="button"
+              className="glass-btn"
+              onClick={onCycleBehaviorPreset}
+            >
+              Preset: {behaviorPresetLabel}
+            </button>
+            <div className="split-btn-group">
+              <button
+                type="button"
+                className="glass-btn split-main"
+                onClick={onAddPredator}
+                disabled={envParams.predatorCount >= MAX_PREDATORS}
+              >
+                Add Predator
+              </button>
+              <button
+                type="button"
+                className="glass-btn split-sub"
+                onClick={onRemovePredator}
+                disabled={envParams.predatorCount <= MIN_PREDATORS}
+                title="Remove one predator"
+                aria-label="Remove one predator"
+              >
+                −
+              </button>
+            </div>
+            <button type="button" className="glass-btn" onClick={onReset}>
+              Reset
+            </button>
+            <button
+              type="button"
+              className="glass-btn"
+              onClick={onToggleCameraMode}
+            >
+              Camera: {cameraLabel}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'environment' && (
+        <section className="panel-section">
+          <h2 className="section-label">ENVIRONMENT &amp; POPULATION</h2>
+
+          <SliderRow
+            label="Fish Count"
+            value={envParams.fishCount}
+            displayValue={String(envParams.fishCount)}
+            min={MIN_BOIDS}
+            max={MAX_BOIDS}
+            step={10}
+            onChange={(fishCount) => onEnvChange({ fishCount })}
+          />
+          <SliderRow
+            label="Predator Count"
+            value={envParams.predatorCount}
+            displayValue={String(envParams.predatorCount)}
+            min={MIN_PREDATORS}
+            max={MAX_PREDATORS}
+            step={1}
+            onChange={(predatorCount) => onEnvChange({ predatorCount })}
+          />
+          <SliderRow
+            label="Water Clarity"
+            value={envParams.waterClarity}
+            displayValue={`${Math.round(envParams.waterClarity * 100)}%`}
+            min={0}
+            max={1}
+            step={0.01}
+            onChange={(waterClarity) => onEnvChange({ waterClarity })}
+          />
+          <SliderRow
+            label="Sunlight Intensity"
+            value={envParams.sunlightIntensity}
+            displayValue={envParams.sunlightIntensity.toFixed(2)}
+            min={0.2}
+            max={2.0}
+            step={0.05}
+            onChange={(sunlightIntensity) => onEnvChange({ sunlightIntensity })}
+          />
+
+          <div className="panel-divider" />
+
+          <div className="action-grid">
+            <button
+              type="button"
+              className="glass-btn"
+              onClick={onAddPredator}
+              disabled={envParams.predatorCount >= MAX_PREDATORS}
+            >
+              + Add Predator
+            </button>
+            <button
+              type="button"
+              className="glass-btn"
+              onClick={onRemovePredator}
+              disabled={envParams.predatorCount <= MIN_PREDATORS}
+            >
+              − Remove Predator
+            </button>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'graphics' && (
+        <section className="panel-section">
+          <div className="section-heading-row">
+            <h2 className="section-label">GRAPHICS PRESET</h2>
+            {graphics.preset === 'custom' && (
+              <span className="custom-badge">Custom</span>
+            )}
+          </div>
+
+          <div className="preset-grid">
+            {(['mobile', 'standard', 'ultra'] as const).map((presetKey) => (
+              <button
+                key={presetKey}
+                type="button"
+                className={`glass-btn preset-btn ${
+                  graphics.preset === presetKey ? 'active' : ''
+                }`}
+                onClick={() => onSelectGraphicsPreset(presetKey)}
+              >
+                {GRAPHICS_PRESETS[presetKey].label}
+              </button>
+            ))}
+          </div>
+
+          <div className="panel-divider" />
+
+          <SliderRow
+            label="Resolution (DPR)"
+            value={graphics.dpr}
+            displayValue={graphics.dpr.toFixed(2)}
+            min={0.5}
+            max={2.5}
+            step={0.05}
+            onChange={(dpr) => onGraphicsChange({ dpr })}
+          />
+
+          <div className="toggle-row">
+            <span className="control-label">Shadows</span>
+            <button
+              type="button"
+              className={`toggle-pill ${graphics.shadows ? 'on' : ''}`}
+              onClick={() => onGraphicsChange({ shadows: !graphics.shadows })}
+              aria-pressed={graphics.shadows}
+            >
+              {graphics.shadows ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          <div className="toggle-row">
+            <span className="control-label">Bloom</span>
+            <button
+              type="button"
+              className={`toggle-pill ${graphics.bloom ? 'on' : ''}`}
+              onClick={() => onGraphicsChange({ bloom: !graphics.bloom })}
+              aria-pressed={graphics.bloom}
+            >
+              {graphics.bloom ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          <div className="godray-group">
+            <span className="control-label">God Rays Quality</span>
+            <div className="segmented-row">
+              {GOD_RAY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`seg-btn ${
+                    graphics.godRays === opt.value ? 'active' : ''
+                  }`}
+                  onClick={() => onGraphicsChange({ godRays: opt.value })}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+    </aside>
+  );
+}
+
+interface SliderRowProps {
+  label: string;
+  value: number;
+  displayValue: string;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (value: number) => void;
+}
+
+function SliderRow({
+  label,
+  value,
+  displayValue,
+  min,
+  max,
+  step,
+  onChange,
+}: SliderRowProps) {
+  const pct = ((value - min) / Math.max(max - min, 0.0001)) * 100;
+
+  return (
+    <label className="slider-row">
+      <span className="slider-label-line">
+        <span className="control-label">{label}:</span>
+        <span className="slider-value">{displayValue}</span>
+      </span>
+      <input
+        type="range"
+        className="glass-slider"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        style={{
+          background: `linear-gradient(90deg, rgba(164, 212, 236, 0.65) 0%, rgba(164, 212, 236, 0.65) ${pct}%, rgba(120, 152, 178, 0.24) ${pct}%, rgba(120, 152, 178, 0.24) 100%)`,
+        }}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+    </label>
+  );
+}
