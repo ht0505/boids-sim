@@ -6,10 +6,10 @@ interface StatusBarProps {
 
 export function StatusBar({ stats }: StatusBarProps) {
   return (
-    <div className="status-bar" aria-live="polite">
-      <span>Boids: {stats.boidsCount.toLocaleString()}</span>
+    <div className="status-bar notranslate" translate="no" aria-live="polite">
+      <span>{`Boids: ${stats.boidsCount.toLocaleString()}`}</span>
       <span className="status-sep">|</span>
-      <span>Predator: {stats.predatorCount}</span>
+      <span>{`Predator: ${stats.predatorCount}`}</span>
       <span className="status-sep">|</span>
       <span>
         {stats.frameMs > 0
@@ -17,7 +17,7 @@ export function StatusBar({ stats }: StatusBarProps) {
           : 'FPS: --'}
       </span>
       <span className="status-sep">|</span>
-      <span>Renderer: {stats.rendererLabel}</span>
+      <span>{`Renderer: ${stats.rendererLabel}`}</span>
     </div>
   );
 }

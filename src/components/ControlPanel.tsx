@@ -229,7 +229,9 @@ export function ControlPanel({
             </svg>
           </span>
           <span>Settings</span>
-          <span className="panel-open-fps">{fpsText} FPS</span>
+          <span className="panel-open-fps notranslate" translate="no">
+            {`${fpsText} FPS`}
+          </span>
         </button>
       </div>
     );
@@ -238,9 +240,15 @@ export function ControlPanel({
   return (
     <aside className="control-panel" aria-label="Simulation Controls">
       <header className="panel-header">
-        <div className="panel-title">3D BOIDS SIMULATION v1.2</div>
+        <div className="panel-title notranslate" translate="no">
+          3D BOIDS SIMULATION v1.2
+        </div>
         <div className="panel-header-right">
-          <div className="panel-fps" title="Frames per second">
+          <div
+            className="panel-fps notranslate"
+            translate="no"
+            title="Frames per second"
+          >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path
                 d="M2 12h4l3-7 4 14 3-7h6"
@@ -250,7 +258,7 @@ export function ControlPanel({
                 strokeLinejoin="round"
               />
             </svg>
-            <span>FPS: {fpsText}</span>
+            <span>{`FPS: ${fpsText}`}</span>
           </div>
           <button
             type="button"
@@ -573,11 +581,8 @@ export function ControlPanel({
             ))}
           </div>
 
-          <div className="preset-note">
-            Shared criteria (WebGL2 &amp; WebGPU): DPR {graphics.dpr.toFixed(2)} ·
-            Map {graphics.shadowMapSize} · Mesh{' '}
-            {graphics.fishDetail === 'low' ? 'Low' : 'High'} · MSAA{' '}
-            {graphics.antialias ? '4×' : 'OFF'}
+          <div className="preset-note notranslate" translate="no">
+            {`Shared criteria (WebGL2 & WebGPU): DPR ${graphics.dpr.toFixed(2)} · Map ${graphics.shadowMapSize} · Mesh ${graphics.fishDetail === 'low' ? 'Low' : 'High'} · MSAA ${graphics.antialias ? '4×' : 'OFF'}`}
           </div>
 
           <div className="panel-divider" />
@@ -701,8 +706,10 @@ function SliderRow({
   return (
     <label className="slider-row">
       <span className="slider-label-line">
-        <span className="control-label">{label}:</span>
-        <span className="slider-value">{displayValue}</span>
+        <span className="control-label">{`${label}:`}</span>
+        <span className="slider-value notranslate" translate="no">
+          {displayValue}
+        </span>
       </span>
       <input
         type="range"
