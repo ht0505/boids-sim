@@ -370,9 +370,34 @@ body,
 
 .quick-count-row {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
   margin-top: -4px;
+}
+
+.preset-note {
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: rgba(176, 212, 232, 0.72);
+  font-variant-numeric: tabular-nums;
+}
+
+.fish-detail-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.fish-detail-toggle {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+}
+
+.seg-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .fallback-notice {

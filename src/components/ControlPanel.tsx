@@ -44,19 +44,19 @@ interface ControlPanelProps {
   onReset: () => void;
 }
 
-const WEBGPU_QUICK_COUNTS = [1000, 10000, 50000, 100000] as const;
+const QUICK_COUNTS = [1000, 5000, 10000, 50000, 100000] as const;
 
-function fishCountToCubicPos(count: number): number {
+function fishCountToCubicPos(count: number, maxCount: number): number {
   const norm = Math.max(
     0,
-    Math.min(1, (count - MIN_BOIDS) / (MAX_BOIDS_WEBGPU - MIN_BOIDS)),
+    Math.min(1, (count - MIN_BOIDS) / (maxCount - MIN_BOIDS)),
   );
   return Math.round(Math.cbrt(norm) * 1000);
 }
 
-function cubicPosToFishCount(pos: number): number {
+function cubicPosToFishCount(pos: number, maxCount: number): number {
   const t = Math.max(0, Math.min(1, pos / 1000));
-  const raw = MIN_BOIDS + t * t * t * (MAX_BOIDS_WEBGPU - MIN_BOIDS);
+  const raw = MIN_BOIDS + t * t * t * (maxCount - MIN_BOIDS);
   return raw < 1000
     ? Math.round(raw / 10) * 10
     : Math.round(raw / 100) * 100;
@@ -407,45 +407,51 @@ export function ControlPanel({
             {langButton}
           </div>
 
-          {rendererMode === 'webgpu' ? (
-            <>
-              <SliderRow
-                label={t.env.fishCount}
-                value={fishCountToCubicPos(envParams.fishCount)}
-                displayValue={envParams.fishCount.toLocaleString()}
-                min={0}
-                max={1000}
-                step={1}
-                onChange={(pos) =>
-                  onEnvChange({ fishCount: cubicPosToFishCount(pos) })
-                }
-              />
-              <div className="quick-count-row">
-                {WEBGPU_QUICK_COUNTS.map((cnt) => (
-                  <button
-                    key={cnt}
-                    type="button"
-                    className={`seg-btn ${
-                      envParams.fishCount === cnt ? 'active' : ''
-                    }`}
-                    onClick={() => onEnvChange({ fishCount: cnt })}
-                  >
-                    {cnt >= 1000 ? `${cnt / 1000}k` : String(cnt)}
-                  </button>
-                ))}
-              </div>
-            </>
-          ) : (
-            <SliderRow
-              label={t.env.fishCount}
-              value={envParams.fishCount}
-              displayValue={envParams.fishCount.toLocaleString()}
-              min={MIN_BOIDS}
-              max={MAX_BOIDS_WEBGL2}
-              step={10}
-              onChange={(fishCount) => onEnvChange({ fishCount })}
-            />
-          )}
+          {(() => {
+            const maxCount =
+              rendererMode === 'webgpu' ? MAX_BOIDS_WEBGPU : MAX_BOIDS_WEBGL2;
+            return (
+              <>
+                <SliderRow
+                  label={t.env.fishCount}
+                  value={fishCountToCubicPos(envParams.fishCount, maxCount)}
+                  displayValue={envParams.fishCount.toLocaleString()}
+                  min={0}
+                  max={1000}
+                  step={1}
+                  onChange={(pos) =>
+                    onEnvChange({
+                      fishCount: cubicPosToFishCount(pos, maxCount),
+                    })
+                  }
+                />
+                <div className="quick-count-row">
+                  {QUICK_COUNTS.map((cnt) => {
+                    const unsupported =
+                      rendererMode !== 'webgpu' && cnt > MAX_BOIDS_WEBGL2;
+                    return (
+                      <button
+                        key={cnt}
+                        type="button"
+                        className={`seg-btn ${
+                          envParams.fishCount === cnt ? 'active' : ''
+                        }`}
+                        disabled={unsupported}
+                        title={
+                          unsupported
+                            ? 'WebGPU only'
+                            : `Set fish count to ${cnt.toLocaleString()}`
+                        }
+                        onClick={() => onEnvChange({ fishCount: cnt })}
+                      >
+                        {cnt >= 1000 ? `${cnt / 1000}k` : String(cnt)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            );
+          })()}
           <SliderRow
             label={t.env.predatorCount}
             value={envParams.predatorCount}
@@ -565,7 +571,37 @@ export function ControlPanel({
             ))}
           </div>
 
+          <div className="preset-note">
+            Shared criteria (WebGL2 &amp; WebGPU): DPR {graphics.dpr.toFixed(2)} ·
+            Map {graphics.shadowMapSize} · Mesh{' '}
+            {graphics.fishDetail === 'low' ? 'Low' : 'High'}
+          </div>
+
           <div className="panel-divider" />
+
+          <div className="fish-detail-row">
+            <span className="control-label">Fish Mesh</span>
+            <div className="fish-detail-toggle">
+              <button
+                type="button"
+                className={`seg-btn ${
+                  graphics.fishDetail === 'low' ? 'active' : ''
+                }`}
+                onClick={() => onGraphicsChange({ fishDetail: 'low' })}
+              >
+                Low (148t)
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${
+                  graphics.fishDetail === 'high' ? 'active' : ''
+                }`}
+                onClick={() => onGraphicsChange({ fishDetail: 'high' })}
+              >
+                High (380t)
+              </button>
+            </div>
+          </div>
 
           <SliderRow
             label="Resolution (DPR)"

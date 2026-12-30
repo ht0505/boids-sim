@@ -164,6 +164,9 @@ describe('Presets', () => {
     expect(GRAPHICS_PRESETS.standard.defaultFishCount).toBe(550);
     expect(GRAPHICS_PRESETS.ultra.defaultFishCount).toBe(1200);
     expect(GRAPHICS_PRESETS.mobile.settings.shadows).toBe(false);
+    expect(GRAPHICS_PRESETS.mobile.settings.fishDetail).toBe('low');
+    expect(GRAPHICS_PRESETS.standard.settings.fishDetail).toBe('high');
+    expect(GRAPHICS_PRESETS.ultra.settings.fishDetail).toBe('high');
     expect(GRAPHICS_PRESETS.ultra.settings.bloom).toBe(true);
   });
 
@@ -173,7 +176,7 @@ describe('Presets', () => {
   });
 
   it('defines WebGL2 and 100k WebGPU boid limits and safe renderer default', () => {
-    expect(MAX_BOIDS_WEBGL2).toBe(2000);
+    expect(MAX_BOIDS_WEBGL2).toBe(10000);
     expect(MAX_BOIDS_WEBGPU).toBe(100000);
     expect(['webgl2', 'webgpu']).toContain(detectInitialRendererMode());
   });

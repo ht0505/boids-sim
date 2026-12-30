@@ -2,6 +2,8 @@ export type GraphicsPresetId = 'mobile' | 'standard' | 'ultra' | 'custom';
 
 export type GodRayQuality = 'off' | 'low' | 'medium' | 'high';
 
+export type FishDetail = 'low' | 'high';
+
 export type BehaviorPresetId = 'baitBall' | 'calmSchool' | 'panic' | 'custom';
 
 export type CameraMode = 'freeOrbit' | 'followSchool' | 'predatorView';
@@ -32,10 +34,13 @@ export interface GraphicsSettings {
   shadowMapSize: 512 | 1024 | 2048;
   godRays: GodRayQuality;
   bloom: boolean;
+  fishDetail: FishDetail;
 }
 
 export interface SimulationStats {
   fps: number;
+  frameMs: number;
+  cpuMs: number;
   boidsCount: number;
   predatorCount: number;
   rendererLabel: string;

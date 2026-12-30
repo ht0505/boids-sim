@@ -40,10 +40,13 @@ import type {
   GodRayQuality,
   GraphicsSettings,
 } from '../../types/simulation';
-import { createTileableWaveTexture, getFogDensity } from '../environment';
+import {
+  createTileableWaveTexture,
+  createUnderwaterEnvTexture,
+  getFogDensity,
+} from '../environment';
 import {
   applyUnderwaterScatteringTSL,
-  createUnderwaterEnvTexture,
   sampleUnderwaterBackdropTSL,
 } from './opticsTSL';
 
@@ -220,7 +223,8 @@ export function createUnderwaterEnvironmentWebGPU(
       .mul(0.72)
       .add(sin(dot(xz, vec2(-0.042, 0.091)).add(t.mul(1.32)).add(1.4)).mul(0.54))
       .add(sin(dot(xz, vec2(0.029, -0.096)).add(t.mul(0.88)).add(3.1)).mul(0.42))
-      .add(sin(dot(xz, vec2(-0.143, -0.057)).add(t.mul(1.72)).add(2.2)).mul(0.24));
+      .add(sin(dot(xz, vec2(-0.143, -0.057)).add(t.mul(1.72)).add(2.2)).mul(0.24))
+      .add(sin(dot(xz, vec2(0.118, -0.142)).add(t.mul(1.95)).add(0.7)).mul(0.18));
     surfaceMat.positionNode = positionLocal.add(vec3(float(0), h, float(0)));
 
     const baseUv = positionWorld.xz.mul(0.011);
@@ -521,12 +525,7 @@ export function createUnderwaterEnvironmentWebGPU(
 
     if (lastShadows !== graphics.shadows) {
       lastShadows = graphics.shadows;
-      const rWithShadow = renderer as unknown as {
-        shadowMap?: { enabled: boolean };
-      };
-      if (rWithShadow.shadowMap) {
-        rWithShadow.shadowMap.enabled = graphics.shadows;
-      }
+      renderer.shadowMap.enabled = graphics.shadows;
       sunLight.castShadow = graphics.shadows;
     }
 

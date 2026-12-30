@@ -8,7 +8,7 @@ import type {
 } from '../types/simulation';
 
 export const MIN_BOIDS = 50;
-export const MAX_BOIDS = 2000;
+export const MAX_BOIDS = 10000;
 export const MAX_BOIDS_WEBGL2 = MAX_BOIDS;
 export const MAX_BOIDS_WEBGPU = 100000;
 export const MIN_PREDATORS = 0;
@@ -36,11 +36,12 @@ export const GRAPHICS_PRESETS: Record<
     defaultFishCount: 280,
     settings: {
       preset: 'mobile',
-      dpr: 1.25,
+      dpr: 1.0,
       shadows: false,
       shadowMapSize: 512,
       godRays: 'low',
       bloom: false,
+      fishDetail: 'low',
     },
   },
   standard: {
@@ -53,6 +54,7 @@ export const GRAPHICS_PRESETS: Record<
       shadowMapSize: 1024,
       godRays: 'medium',
       bloom: false,
+      fishDetail: 'high',
     },
   },
   ultra: {
@@ -65,6 +67,7 @@ export const GRAPHICS_PRESETS: Record<
       shadowMapSize: 2048,
       godRays: 'high',
       bloom: true,
+      fishDetail: 'high',
     },
   },
 };

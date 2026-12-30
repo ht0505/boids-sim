@@ -99,39 +99,6 @@ vec3 applyUnderwaterScattering(
 }
 `;
 
-const NOISE_GLSL = /* glsl */ `
-vec2 uwHash22(vec2 p) {
-  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-  return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
-}
-
-float uwGradNoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-
-  float a = dot(uwHash22(i + vec2(0.0, 0.0)), f - vec2(0.0, 0.0));
-  float b = dot(uwHash22(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0));
-  float c = dot(uwHash22(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0));
-  float d = dot(uwHash22(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0));
-
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-const mat2 UW_ROT = mat2(0.80, -0.60, 0.60, 0.80);
-
-float uwFbm(vec2 p) {
-  float value = 0.0;
-  float amp = 0.5;
-  for (int i = 0; i < 5; i++) {
-    value += amp * uwGradNoise(p);
-    p = UW_ROT * p * 2.03 + vec2(11.3, 7.1);
-    amp *= 0.5;
-  }
-  return value;
-}
-`;
-
 /**
  * Pre-bakes a seamless tileable 256×256 RGBA wave & noise texture once at startup:
  *   R: dH/dx slope (0..255 centered at 128)
@@ -239,9 +206,94 @@ export function createTileableWaveTexture(size = 256): THREE.DataTexture {
 }
 
 /**
- * High-contrast underwater PMREM cubemap with organic bright caustic patches overhead,
- * turquoise upper scatter ring, ocean-blue horizon, and deep navy nadir so silver fish
- * scales catch sparkling natural underwater reflections.
+ * Builds a high-contrast equirectangular underwater environment texture (512×256)
+ * shared identically by WebGL2 and WebGPU so PMREM IBL reflections match 1:1.
+ */
+export function createUnderwaterEnvTexture(
+  width = 512,
+  height = 256,
+): THREE.DataTexture {
+  const data = new Uint8Array(width * height * 4);
+  const smoothstep = (e0: number, e1: number, x: number): number => {
+    const t = THREE.MathUtils.clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  for (let y = 0; y < height; y++) {
+    // v = 1 -> zenith (+Y), v = 0 -> nadir (-Y)
+    const v = 1 - (y + 0.5) / height;
+    const theta = (1 - v) * Math.PI;
+    const dy = Math.cos(theta);
+    const sinTheta = Math.sin(theta);
+
+    for (let x = 0; x < width; x++) {
+      const u = (x + 0.5) / width;
+      const phi = u * Math.PI * 2;
+      const dx = sinTheta * Math.cos(phi);
+      const dz = sinTheta * Math.sin(phi);
+
+      const tDeep = smoothstep(-0.75, 0.02, dy);
+      const tUpper = smoothstep(0.02, 0.52, dy);
+      const tZenith = smoothstep(0.56, 0.96, dy);
+
+      let r = THREE.MathUtils.lerp(0.008, 0.025, tDeep);
+      let g = THREE.MathUtils.lerp(0.042, 0.165, tDeep);
+      let b = THREE.MathUtils.lerp(0.095, 0.285, tDeep);
+
+      r = THREE.MathUtils.lerp(r, 0.145, tUpper);
+      g = THREE.MathUtils.lerp(g, 0.565, tUpper);
+      b = THREE.MathUtils.lerp(b, 0.72, tUpper);
+
+      r = THREE.MathUtils.lerp(r, 0.68, tZenith);
+      g = THREE.MathUtils.lerp(g, 0.94, tZenith);
+      b = THREE.MathUtils.lerp(b, 1.0, tZenith);
+
+      // Irregular bright caustic light patches overhead for organic scale glints
+      if (dy > 0.15) {
+        const px = (dx / Math.max(dy + 0.18, 0.25)) * 3.1;
+        const pz = (dz / Math.max(dy + 0.18, 0.25)) * 3.1;
+        const n =
+          Math.sin(px * 1.4 + pz * 0.9) * Math.cos(pz * 1.6 - px * 0.7) * 0.5 +
+          Math.sin(px * 2.7 - pz * 2.1 + 1.4) * 0.35;
+        const patch = smoothstep(0.08, 0.62, n + 0.36) * smoothstep(0.15, 0.72, dy);
+        r += patch * 0.44;
+        g += patch * 0.49;
+        b += patch * 0.52;
+      }
+
+      // Soft sun spot near top-right
+      const sunDot = Math.max(dx * 0.12 + dy * 0.96 + dz * 0.08, 0);
+      const sunGlow = Math.pow(sunDot, 14) * 0.95;
+      r += sunGlow;
+      g += sunGlow * 1.03;
+      b += sunGlow * 1.06;
+
+      // Cool side-fill horizon band
+      const horizon = Math.exp(-Math.abs(dy + 0.05) * 4.5) * 0.24;
+      r += horizon * 0.25;
+      g += horizon * 0.78;
+      b += horizon;
+
+      const idx = (y * width + x) * 4;
+      data[idx] = THREE.MathUtils.clamp(Math.round(r * 255), 0, 255);
+      data[idx + 1] = THREE.MathUtils.clamp(Math.round(g * 255), 0, 255);
+      data[idx + 2] = THREE.MathUtils.clamp(Math.round(b * 255), 0, 255);
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * High-contrast underwater PMREM cubemap baked from the shared equirectangular
+ * environment texture so WebGL2 and WebGPU reflections match 1:1.
  */
 function createPmremEnvironment(
   renderer: THREE.WebGLRenderer,
@@ -249,59 +301,9 @@ function createPmremEnvironment(
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
-  const envScene = new THREE.Scene();
-  const domeGeo = new THREE.SphereGeometry(20, 48, 32);
-  const domeMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    uniforms: {},
-    vertexShader: /* glsl */ `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      ${NOISE_GLSL}
-      varying vec3 vDir;
-      void main() {
-        vec3 d = normalize(vDir);
-        float h = d.y;
-
-        vec3 nadir = vec3(0.008, 0.042, 0.095);
-        vec3 deep  = vec3(0.025, 0.165, 0.285);
-        vec3 upper = vec3(0.145, 0.565, 0.720);
-        vec3 zenith = vec3(0.68, 0.94, 1.0);
-
-        vec3 col = mix(nadir, deep, smoothstep(-0.75, 0.02, h));
-        col = mix(col, upper, smoothstep(0.02, 0.52, h));
-        col = mix(col, zenith, smoothstep(0.56, 0.96, h));
-
-        if (h > 0.15) {
-          vec2 p = d.xz / max(h + 0.18, 0.25) * 3.2;
-          float n1 = uwFbm(p + vec2(1.7, -2.3));
-          float n2 = uwFbm(p * 1.9 - vec2(3.1, 4.4));
-          float patch = smoothstep(0.08, 0.58, n1 * 0.65 + n2 * 0.55);
-          col += vec3(0.88, 0.98, 1.0) * patch * smoothstep(0.15, 0.72, h) * 1.35;
-        }
-
-        float sunGlow = pow(max(dot(d, normalize(vec3(0.12, 0.96, 0.08))), 0.0), 14.0);
-        col += vec3(1.15, 1.25, 1.3) * sunGlow * 1.85;
-
-        float horizonBand = exp(-abs(h + 0.05) * 4.5);
-        col += vec3(0.06, 0.26, 0.38) * horizonBand * 0.55;
-
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
-
-  const dome = new THREE.Mesh(domeGeo, domeMat);
-  envScene.add(dome);
-
-  const envRT = pmrem.fromScene(envScene, 0.035);
-  domeGeo.dispose();
-  domeMat.dispose();
+  const envSrcTex = createUnderwaterEnvTexture(512, 256);
+  const envRT = pmrem.fromEquirectangular(envSrcTex);
+  envSrcTex.dispose();
   pmrem.dispose();
   return envRT;
 }
@@ -348,7 +350,7 @@ export function createUnderwaterEnvironment(
   const hemiLight = new THREE.HemisphereLight('#8ce4f8', '#021222', 1.15);
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight('#e4f9ff', 2.8);
+  const sunLight = new THREE.DirectionalLight('#e4f9ff', 2.4);
   sunLight.position.set(12, 62, 16);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(1024, 1024);
@@ -373,13 +375,17 @@ export function createUnderwaterEnvironment(
   rimLight.position.set(-18, 22, -34);
   scene.add(rimLight);
 
+  // Shared pre-baked seamless wave/noise texture for fast sky shafts, water surface & god rays
+  const waveTex = createTileableWaveTexture(256);
+
   // Underwater gradient sky dome (identical sampleUnderwaterBackdrop as fish scattering)
-  const skyGeo = new THREE.SphereGeometry(280, 48, 32);
+  const skyGeo = new THREE.SphereGeometry(280, 40, 28);
   const skyUniforms = {
     uTime: { value: 0 },
     uSunIntensity: { value: 1.15 },
     uClarity: { value: 0.65 },
     uBlueTint: { value: 0.75 },
+    uWaveMap: { value: waveTex },
   };
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -395,27 +401,24 @@ export function createUnderwaterEnvironment(
     `,
     fragmentShader: /* glsl */ `
       ${UNDERWATER_OPTICS_GLSL}
-      ${NOISE_GLSL}
       varying vec3 vWorldDir;
       uniform float uTime;
       uniform float uSunIntensity;
       uniform float uClarity;
       uniform float uBlueTint;
+      uniform sampler2D uWaveMap;
 
       void main() {
         vec3 dir = normalize(vWorldDir);
         vec3 col = sampleUnderwaterBackdrop(dir, uSunIntensity, uClarity, uBlueTint);
 
-        // Soft organic distant haze shafts (no periodic stripes)
-        if (dir.y > -0.18) {
-          float azim = atan(dir.x, dir.z);
-          float n = uwGradNoise(vec2(azim * 2.4 + dir.y * 1.1, uTime * 0.08));
-          float n2 = uwGradNoise(vec2(azim * 5.1 - dir.y * 1.8, -uTime * 0.06 + 5.2));
-          float shaft = pow(clamp((n * 0.6 + n2 * 0.4) * 0.5 + 0.5, 0.0, 1.0), 3.2);
-          float mask = smoothstep(-0.18, 0.48, dir.y) * (1.0 - smoothstep(0.72, 0.98, dir.y));
-          vec3 shaftTint = mix(vec3(0.78, 0.84, 0.88), vec3(0.28, 0.72, 0.86), uBlueTint);
-          col += shaftTint * shaft * mask * 0.085 * uSunIntensity;
-        }
+        // Soft organic distant haze shafts matched 1:1 with WebGPU sky dome
+        float azim = atan(dir.x, dir.z);
+        float n1 = texture2D(uWaveMap, vec2(azim * 0.28 + dir.y * 0.14, uTime * 0.012)).b;
+        float shaft = pow(clamp(n1, 0.0, 1.0), 2.4);
+        float mask = smoothstep(-0.18, 0.48, dir.y) * (1.0 - smoothstep(0.72, 0.98, dir.y));
+        vec3 shaftTint = mix(vec3(0.78, 0.84, 0.88), vec3(0.28, 0.72, 0.86), uBlueTint);
+        col += shaftTint * shaft * mask * 0.09 * uSunIntensity;
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -423,9 +426,6 @@ export function createUnderwaterEnvironment(
   });
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
   scene.add(skyDome);
-
-  // Shared pre-baked seamless wave/noise texture for fast water surface & god rays
-  const waveTex = createTileableWaveTexture(256);
 
   // Organic non-grid ocean surface overhead (Snell's Window) — 3 texture lookups/px
   const surfaceGeo = new THREE.PlaneGeometry(380, 380, 48, 48);

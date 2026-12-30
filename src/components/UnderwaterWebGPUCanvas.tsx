@@ -122,6 +122,8 @@ export default function UnderwaterWebGPUCanvas({
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.12;
+      renderer.shadowMap.enabled = graphicsRef.current.shadows;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
 
       const gpuDevice = (
         renderer.backend as unknown as { device?: GPUDevice }
@@ -191,8 +193,9 @@ export default function UnderwaterWebGPUCanvas({
           computeEngine,
           environment.opticsUniforms,
         );
-        sardineBundle.mesh.receiveShadow = graphicsRef.current.shadows;
-        scene.add(sardineBundle.mesh);
+        sardineBundle.setDetail(graphicsRef.current.fishDetail);
+        sardineBundle.setReceiveShadow(graphicsRef.current.shadows);
+        scene.add(sardineBundle.lowMesh, sardineBundle.highMesh);
 
         const kampachiBundle = createWebGPUKampachiMesh(
           environment.opticsUniforms,
@@ -250,11 +253,14 @@ export default function UnderwaterWebGPUCanvas({
         let elapsed = 0;
         let frameCounter = 0;
         let fpsTimer = 0;
+        let cpuMsSum = 0;
         let currentFps = 60;
+        let lastFishDetail = graphicsRef.current.fishDetail;
 
         const animate = (now: number) => {
           if (disposed) return;
           rafId = requestAnimationFrame(animate);
+          const cpuStart = performance.now();
 
           const rawDt = (now - prevTime) * 0.001;
           prevTime = now;
@@ -271,8 +277,13 @@ export default function UnderwaterWebGPUCanvas({
             renderer.setSize(lastWidth, lastHeight, false);
           }
 
+          if (curGraphics.fishDetail !== lastFishDetail) {
+            lastFishDetail = curGraphics.fishDetail;
+            sardineBundle.setDetail(lastFishDetail);
+          }
+
           if (kampachiBundle.mesh.castShadow !== curGraphics.shadows) {
-            sardineBundle.mesh.receiveShadow = curGraphics.shadows;
+            sardineBundle.setReceiveShadow(curGraphics.shadows);
             kampachiBundle.mesh.castShadow = curGraphics.shadows;
             kampachiBundle.mesh.receiveShadow = curGraphics.shadows;
           }
@@ -280,7 +291,7 @@ export default function UnderwaterWebGPUCanvas({
           computeEngine.setCounts(curEnv.fishCount, curEnv.predatorCount);
           computeEngine.stepCPU(dt, curEnv.predatorCount);
           computeEngine.syncUniforms(dt, behaviorRef.current);
-          sardineBundle.geometry.instanceCount = computeEngine.activeCount;
+          sardineBundle.setActiveCount(computeEngine.activeCount);
 
           const pred = computeEngine.predators;
           const pCount = pred.count;
@@ -416,14 +427,22 @@ export default function UnderwaterWebGPUCanvas({
             return;
           }
 
+          cpuMsSum += performance.now() - cpuStart;
           frameCounter++;
           fpsTimer += rawDt;
           if (fpsTimer >= 0.25) {
             currentFps = Math.round(frameCounter / fpsTimer);
+            const frameMs = Number(
+              ((fpsTimer * 1000) / frameCounter).toFixed(1),
+            );
+            const cpuMs = Number((cpuMsSum / frameCounter).toFixed(1));
             frameCounter = 0;
             fpsTimer = 0;
+            cpuMsSum = 0;
             onStatsRef.current({
               fps: currentFps,
+              frameMs,
+              cpuMs,
               boidsCount: computeEngine.activeCount,
               predatorCount: pCount,
               rendererLabel,
@@ -437,7 +456,11 @@ export default function UnderwaterWebGPUCanvas({
           gpuDevice?.removeEventListener('uncapturederror', onUncapturedError);
           controls.dispose();
           environment.dispose();
-          scene.remove(sardineBundle.mesh, kampachiBundle.mesh);
+          scene.remove(
+            sardineBundle.lowMesh,
+            sardineBundle.highMesh,
+            kampachiBundle.mesh,
+          );
           sardineBundle.dispose();
           kampachiBundle.dispose();
           computeEngine.dispose();

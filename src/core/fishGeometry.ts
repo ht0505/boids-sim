@@ -21,6 +21,11 @@ export interface FishAssetBundle {
   dispose: () => void;
 }
 
+export interface SardineAssetBundle extends FishAssetBundle {
+  lowGeometry: THREE.BufferGeometry;
+  highGeometry: THREE.BufferGeometry;
+}
+
 interface BodyProfile {
   length: number;
   lengthSegs: number;
@@ -1575,14 +1580,23 @@ export interface FishGeometryAndTextures {
   disposeTextures: () => void;
 }
 
-export function createSardineGeometryAndTextures(
-  ultraLight = false,
-): FishGeometryAndTextures {
+export interface SardineGeometriesAndTextures {
+  lowGeometry: THREE.BufferGeometry;
+  highGeometry: THREE.BufferGeometry;
+  halfLen: number;
+  textures: FishTextureSet;
+  disposeTextures: () => void;
+}
+
+function buildSardineMesh(ultraLight: boolean): {
+  geometry: THREE.BufferGeometry;
+  halfLen: number;
+} {
   const eyeT = 0.088;
   const eyeYOffsetFrac = 0.14;
 
-  const { geometry, halfLen } = buildFishGeometry({
-    // Sleeker kamasu-leaning pelagic silhouette — Lv.1 (~380 tris) or GPU 100k (~148 tris)
+  return buildFishGeometry({
+    // Sleeker kamasu-leaning pelagic silhouette — High (~380 tris) or Low (~148 tris)
     length: 3.45,
     lengthSegs: ultraLight ? 9 : 14,
     radialSegs: ultraLight ? 6 : 10,
@@ -1611,6 +1625,40 @@ export function createSardineGeometryAndTextures(
     thinFins: true,
     finSegScale: ultraLight ? 0.3 : 0.45,
   });
+}
+
+export function createSardineGeometriesAndTextures(): SardineGeometriesAndTextures {
+  const eyeT = 0.088;
+  const eyeYOffsetFrac = 0.14;
+
+  const high = buildSardineMesh(false);
+  const low = buildSardineMesh(true);
+
+  const eyeU = 0.02 + eyeT * 0.8;
+  const eyeV = 0.5 + eyeYOffsetFrac * 0.48;
+  const textures = createSardineTextures(eyeU, eyeV);
+
+  return {
+    lowGeometry: low.geometry,
+    highGeometry: high.geometry,
+    halfLen: high.halfLen,
+    textures,
+    disposeTextures: () => {
+      textures.map.dispose();
+      textures.roughnessMap.dispose();
+      textures.metalnessMap.dispose();
+      textures.normalMap.dispose();
+    },
+  };
+}
+
+export function createSardineGeometryAndTextures(
+  ultraLight = false,
+): FishGeometryAndTextures {
+  const eyeT = 0.088;
+  const eyeYOffsetFrac = 0.14;
+
+  const { geometry, halfLen } = buildSardineMesh(ultraLight);
 
   const eyeU = 0.02 + eyeT * 0.8;
   const eyeV = 0.5 + eyeYOffsetFrac * 0.48;
@@ -1679,9 +1727,9 @@ export function createKampachiGeometryAndTextures(): FishGeometryAndTextures {
   };
 }
 
-export function createSardineAsset(): FishAssetBundle {
-  const { geometry, halfLen, textures, disposeTextures } =
-    createSardineGeometryAndTextures(false);
+export function createSardineAsset(): SardineAssetBundle {
+  const { lowGeometry, highGeometry, halfLen, textures, disposeTextures } =
+    createSardineGeometriesAndTextures();
 
   const uniforms: FishSwimUniforms = {
     uTime: { value: 0 },
@@ -1710,12 +1758,15 @@ export function createSardineAsset(): FishAssetBundle {
   const depthMaterial = createFishDepthMaterial(uniforms, 'sardine-depth-v4');
 
   return {
-    geometry,
+    geometry: highGeometry,
+    lowGeometry,
+    highGeometry,
     material,
     depthMaterial,
     uniforms,
     dispose: () => {
-      geometry.dispose();
+      lowGeometry.dispose();
+      highGeometry.dispose();
       material.dispose();
       depthMaterial.dispose();
       disposeTextures();

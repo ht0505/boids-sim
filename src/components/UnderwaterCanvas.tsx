@@ -94,7 +94,7 @@ export function UnderwaterCanvas({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
     renderer.shadowMap.enabled = graphicsRef.current.shadows;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const initialW = Math.max(container.clientWidth, 1);
     const initialH = Math.max(container.clientHeight, 1);
@@ -118,7 +118,7 @@ export function UnderwaterCanvas({
     controls.dampingFactor = 0.06;
     controls.enablePan = true;
     controls.minDistance = 14;
-    controls.maxDistance = 125;
+    controls.maxDistance = 140;
     controls.minPolarAngle = Math.PI * 0.14;
     controls.maxPolarAngle = Math.PI * 0.84;
     controls.update();
@@ -177,12 +177,18 @@ export function UnderwaterCanvas({
     sardinePhaseAttr.setUsage(THREE.DynamicDrawUsage);
     sardineAmpAttr.setUsage(THREE.DynamicDrawUsage);
     sardineBendAttr.setUsage(THREE.DynamicDrawUsage);
-    sardineAsset.geometry.setAttribute('aPhase', sardinePhaseAttr);
-    sardineAsset.geometry.setAttribute('aSwimAmp', sardineAmpAttr);
-    sardineAsset.geometry.setAttribute('aTurnBend', sardineBendAttr);
+    sardineAsset.highGeometry.setAttribute('aPhase', sardinePhaseAttr);
+    sardineAsset.highGeometry.setAttribute('aSwimAmp', sardineAmpAttr);
+    sardineAsset.highGeometry.setAttribute('aTurnBend', sardineBendAttr);
+    sardineAsset.lowGeometry.setAttribute('aPhase', sardinePhaseAttr);
+    sardineAsset.lowGeometry.setAttribute('aSwimAmp', sardineAmpAttr);
+    sardineAsset.lowGeometry.setAttribute('aTurnBend', sardineBendAttr);
 
+    let lastFishDetail = graphicsRef.current.fishDetail;
     const sardineMesh = new THREE.InstancedMesh(
-      sardineAsset.geometry,
+      lastFishDetail === 'low'
+        ? sardineAsset.lowGeometry
+        : sardineAsset.highGeometry,
       sardineAsset.material,
       MAX_BOIDS,
     );
@@ -281,10 +287,12 @@ export function UnderwaterCanvas({
     let elapsed = 0;
     let frameCounter = 0;
     let fpsTimer = 0;
+    let cpuMsSum = 0;
     let currentFps = 60;
 
     const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
+      const cpuStart = performance.now();
 
       const rawDt = (now - prevTime) * 0.001;
       prevTime = now;
@@ -302,6 +310,14 @@ export function UnderwaterCanvas({
         composer.setPixelRatio(targetDpr);
         composer.setSize(lastWidth, lastHeight);
         syncBloomResolution(lastWidth, lastHeight, targetDpr);
+      }
+
+      if (curGraphics.fishDetail !== lastFishDetail) {
+        lastFishDetail = curGraphics.fishDetail;
+        sardineMesh.geometry =
+          lastFishDetail === 'low'
+            ? sardineAsset.lowGeometry
+            : sardineAsset.highGeometry;
       }
 
       if (predatorMesh.castShadow !== curGraphics.shadows) {
@@ -478,14 +494,20 @@ export function UnderwaterCanvas({
         renderer.render(scene, camera);
       }
 
+      cpuMsSum += performance.now() - cpuStart;
       frameCounter++;
       fpsTimer += rawDt;
       if (fpsTimer >= 0.25) {
         currentFps = Math.round(frameCounter / fpsTimer);
+        const frameMs = Number(((fpsTimer * 1000) / frameCounter).toFixed(1));
+        const cpuMs = Number((cpuMsSum / frameCounter).toFixed(1));
         frameCounter = 0;
         fpsTimer = 0;
+        cpuMsSum = 0;
         onStatsRef.current({
           fps: currentFps,
+          frameMs,
+          cpuMs,
           boidsCount: bCount,
           predatorCount: pCount,
           rendererLabel,

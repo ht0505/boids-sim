@@ -325,58 +325,106 @@ export function createWebGPUBoidsCompute(
       const cohSum = vec3(0, 0, 0).toVar();
       const neiCnt = float(0).toVar();
 
-      Loop(27, 4, ({ i, j }) => {
-        const ii = int(i);
-        const ox = ii.modInt(3).sub(1);
-        const oy = ii.div(3).modInt(3).sub(1);
-        const oz = ii.div(9).sub(1);
+      // Explicit distinct loop variable names (ci, si) prevent WGSL redeclaration,
+      // and loading cellCount once per valid cell cuts global atomic reads 4× (108 -> <=27)
+      // while skipping empty cells completely.
+      // @types/three@0.174 omits `name` from LoopNodeObjectParameter even though three.webgpu.js supports it.
+      const namedLoop = Loop as unknown as (
+        param: {
+          start: ReturnType<typeof int>;
+          end: ReturnType<typeof int>;
+          type: 'int' | 'uint';
+          condition: '<';
+          name: string;
+        },
+        fn: (inputs: Record<string, ReturnType<typeof int>>) => void,
+      ) => void;
 
-        const nx = clamp(gx.add(ox), 0, GRID_X - 1);
-        const ny = clamp(gy.add(oy), 0, GRID_Y - 1);
-        const nz = clamp(gz.add(oz), 0, GRID_Z - 1);
+      namedLoop(
+        { start: int(0), end: int(27), type: 'int', condition: '<', name: 'ci' },
+        ({ ci }) => {
+          const ii = int(ci);
+          const ox = ii.modInt(3).sub(1);
+          const oy = ii.div(3).modInt(3).sub(1);
+          const oz = ii.div(9).sub(1);
 
-        const cid = uint(nx.add(nz.mul(GRID_X)).add(ny.mul(GRID_X * GRID_Z)));
-        const cellCnt = uint(0).toVar();
-        atomicLoad(cellCount.element(cid), cellCnt);
-        const cnt = min(cellCnt, uint(4));
+          const nx = gx.add(ox);
+          const ny = gy.add(oy);
+          const nz = gz.add(oz);
 
-        If(uint(j).lessThan(cnt), () => {
-          const baseSlot = cid.mul(uint(CELL_CAP));
-          const neighborIdx = cellIndices.element(baseSlot.add(uint(j)));
-          If(neighborIdx.notEqual(uint(instanceIndex)), () => {
-            const nBase = neighborIdx.mul(uint(BOID_STRIDE));
-            const otherP = boidDataNode.element(nBase).xyz;
-            const otherV = boidDataNode.element(nBase.add(uint(1))).xyz;
-            const diff = p.sub(otherP);
-            const dSq = dot(diff, diff);
+          If(
+            nx
+              .greaterThanEqual(0)
+              .and(nx.lessThan(GRID_X))
+              .and(ny.greaterThanEqual(0))
+              .and(ny.lessThan(GRID_Y))
+              .and(nz.greaterThanEqual(0))
+              .and(nz.lessThan(GRID_Z)),
+            () => {
+              const cid = uint(
+                nx.add(nz.mul(GRID_X)).add(ny.mul(GRID_X * GRID_Z)),
+              );
+              const cellCnt = uint(0).toVar();
+              atomicLoad(cellCount.element(cid), cellCnt);
+              const cnt = min(cellCnt, uint(4));
 
-            If(
-              dSq.greaterThan(0.0001).and(dSq.lessThan(worldVisionSq)),
-              () => {
-                const dist = sqrt(dSq);
-                const invDist = float(1.0).div(dist);
+              If(cnt.greaterThan(uint(0)), () => {
+                const baseSlot = cid.mul(uint(CELL_CAP));
+                namedLoop(
+                  {
+                    start: int(0),
+                    end: int(cnt),
+                    type: 'int',
+                    condition: '<',
+                    name: 'si',
+                  },
+                  ({ si }) => {
+                    const neighborIdx = cellIndices.element(
+                      baseSlot.add(uint(si)),
+                    );
+                    If(neighborIdx.notEqual(uint(instanceIndex)), () => {
+                      const nBase = neighborIdx.mul(uint(BOID_STRIDE));
+                      const otherP = boidDataNode.element(nBase).xyz;
+                      const otherV = boidDataNode
+                        .element(nBase.add(uint(1)))
+                        .xyz;
+                      const diff = p.sub(otherP);
+                      const dSq = dot(diff, diff);
 
-                If(dSq.lessThan(sepRadiusSq), () => {
-                  const falloff = invDist.mul(
-                    float(1.0).sub(dist.div(sepRadius)),
-                  );
-                  sepSum.addAssign(
-                    diff.mul(invDist).mul(invDist.add(falloff.mul(1.4))),
-                  );
-                  sepCnt.addAssign(1.0);
-                });
+                      If(
+                        dSq.greaterThan(0.0001).and(dSq.lessThan(worldVisionSq)),
+                        () => {
+                          const dist = sqrt(dSq);
+                          const invDist = float(1.0).div(dist);
 
-                const toDot = dot(diff, fwd).negate().mul(invDist);
-                If(toDot.greaterThan(-0.55), () => {
-                  aliSum.addAssign(otherV);
-                  cohSum.addAssign(otherP);
-                  neiCnt.addAssign(1.0);
-                });
-              },
-            );
-          });
-        });
-      });
+                          If(dSq.lessThan(sepRadiusSq), () => {
+                            const falloff = invDist.mul(
+                              float(1.0).sub(dist.div(sepRadius)),
+                            );
+                            sepSum.addAssign(
+                              diff
+                                .mul(invDist)
+                                .mul(invDist.add(falloff.mul(1.4))),
+                            );
+                            sepCnt.addAssign(1.0);
+                          });
+
+                          const toDot = dot(diff, fwd).negate().mul(invDist);
+                          If(toDot.greaterThan(-0.55), () => {
+                            aliSum.addAssign(otherV);
+                            cohSum.addAssign(otherP);
+                            neiCnt.addAssign(1.0);
+                          });
+                        },
+                      );
+                    });
+                  },
+                );
+              });
+            },
+          );
+        },
+      );
 
       const force = vec3(0, 0, 0).toVar();
 

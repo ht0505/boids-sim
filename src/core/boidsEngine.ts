@@ -7,7 +7,7 @@ import {
 } from '../constants/presets';
 import type { BehaviorParams, Vec3 } from '../types/simulation';
 
-const HASH_TABLE_SIZE = 4096;
+const HASH_TABLE_SIZE = 8192;
 const HASH_MASK = HASH_TABLE_SIZE - 1;
 const MAX_NEIGHBOR_CHECKS = 48;
 const PREDATOR_DANGER_RADIUS = 15.0;

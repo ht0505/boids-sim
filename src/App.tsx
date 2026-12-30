@@ -61,6 +61,8 @@ export function App() {
 
   const [stats, setStats] = useState<SimulationStats>({
     fps: 60,
+    frameMs: 16.7,
+    cpuMs: 0,
     boidsCount: initial.envParams.fishCount,
     predatorCount: initial.envParams.predatorCount,
     rendererLabel:

@@ -30,8 +30,9 @@ import {
 import { MAX_PREDATORS } from '../../constants/presets';
 import {
   createKampachiGeometryAndTextures,
-  createSardineGeometryAndTextures,
+  createSardineGeometriesAndTextures,
 } from '../fishGeometry';
+import type { FishDetail } from '../../types/simulation';
 import { BOID_STRIDE, type WebGPUBoidsCompute } from './boidsCompute';
 import type { WebGPUOpticsUniforms } from './environmentWebGPU';
 
@@ -40,8 +41,15 @@ export interface WebGPUFishBundle {
   dispose: () => void;
 }
 
-export interface WebGPUSardineBundle extends WebGPUFishBundle {
-  geometry: THREE.InstancedBufferGeometry;
+export interface WebGPUSardineBundle {
+  lowMesh: THREE.Mesh;
+  highMesh: THREE.Mesh;
+  lowGeometry: THREE.InstancedBufferGeometry;
+  highGeometry: THREE.InstancedBufferGeometry;
+  setDetail: (detail: FishDetail) => void;
+  setActiveCount: (count: number) => void;
+  setReceiveShadow: (enabled: boolean) => void;
+  dispose: () => void;
 }
 
 function buildCausticsAndRimNode(optics: WebGPUOpticsUniforms) {
@@ -85,20 +93,29 @@ function buildCausticsAndRimNode(optics: WebGPUOpticsUniforms) {
  * 100,000-capable WebGPU sardine InstancedBufferGeometry driven directly by GPU storage buffers.
  * Zero CPU matrix updates or per-frame uploads!
  */
-export function createWebGPUSardineMesh(
-  computeState: WebGPUBoidsCompute,
-  optics: WebGPUOpticsUniforms,
-): WebGPUSardineBundle {
-  const { geometry: baseGeo, halfLen, textures, disposeTextures } =
-    createSardineGeometryAndTextures(true);
-
+function toInstancedGeometry(
+  baseGeo: THREE.BufferGeometry,
+  initialCount: number,
+): THREE.InstancedBufferGeometry {
   const instancedGeo = new THREE.InstancedBufferGeometry();
   instancedGeo.index = baseGeo.index;
   instancedGeo.setAttribute('position', baseGeo.getAttribute('position'));
   instancedGeo.setAttribute('normal', baseGeo.getAttribute('normal'));
   instancedGeo.setAttribute('uv', baseGeo.getAttribute('uv'));
-  instancedGeo.instanceCount = computeState.activeCount;
+  instancedGeo.instanceCount = initialCount;
   baseGeo.dispose();
+  return instancedGeo;
+}
+
+export function createWebGPUSardineMesh(
+  computeState: WebGPUBoidsCompute,
+  optics: WebGPUOpticsUniforms,
+): WebGPUSardineBundle {
+  const { lowGeometry, highGeometry, halfLen, textures, disposeTextures } =
+    createSardineGeometriesAndTextures();
+
+  const lowGeo = toInstancedGeometry(lowGeometry, computeState.activeCount);
+  const highGeo = toInstancedGeometry(highGeometry, computeState.activeCount);
 
   const material = new MeshStandardNodeMaterial();
   material.map = textures.map;
@@ -191,16 +208,36 @@ export function createWebGPUSardineMesh(
 
   material.emissiveNode = buildCausticsAndRimNode(optics);
 
-  const mesh = new THREE.Mesh(instancedGeo, material);
-  mesh.frustumCulled = false;
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
+  const lowMesh = new THREE.Mesh(lowGeo, material);
+  lowMesh.frustumCulled = false;
+  lowMesh.castShadow = false;
+  lowMesh.receiveShadow = false;
+
+  const highMesh = new THREE.Mesh(highGeo, material);
+  highMesh.frustumCulled = false;
+  highMesh.castShadow = false;
+  highMesh.receiveShadow = false;
 
   return {
-    mesh,
-    geometry: instancedGeo,
+    lowMesh,
+    highMesh,
+    lowGeometry: lowGeo,
+    highGeometry: highGeo,
+    setDetail: (detail: FishDetail) => {
+      lowMesh.visible = detail === 'low';
+      highMesh.visible = detail === 'high';
+    },
+    setActiveCount: (count: number) => {
+      lowGeo.instanceCount = count;
+      highGeo.instanceCount = count;
+    },
+    setReceiveShadow: (enabled: boolean) => {
+      lowMesh.receiveShadow = enabled;
+      highMesh.receiveShadow = enabled;
+    },
     dispose: () => {
-      instancedGeo.dispose();
+      lowGeo.dispose();
+      highGeo.dispose();
       material.dispose();
       disposeTextures();
     },
