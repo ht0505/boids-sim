@@ -132,28 +132,108 @@ float uwFbm(vec2 p) {
 }
 `;
 
-function createSoftParticleTexture(): THREE.CanvasTexture {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const grad = ctx.createRadialGradient(
-      size / 2,
-      size / 2,
-      0,
-      size / 2,
-      size / 2,
-      size / 2,
-    );
-    grad.addColorStop(0.0, 'rgba(215, 246, 255, 0.95)');
-    grad.addColorStop(0.32, 'rgba(130, 210, 238, 0.42)');
-    grad.addColorStop(1.0, 'rgba(30, 110, 155, 0.0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
+/**
+ * Pre-bakes a seamless tileable 256×256 RGBA wave & noise texture once at startup:
+ *   R: dH/dx slope (0..255 centered at 128)
+ *   G: dH/dy slope (0..255 centered at 128)
+ *   B: normalized height H (0..255)
+ *   A: organic caustic ridge net (0..255)
+ * Replaces ~25 per-pixel FBM evaluations on the water surface and god rays with fast lookups.
+ */
+function createTileableWaveTexture(size = 256): THREE.DataTexture {
+  const heights = new Float32Array(size * size);
+
+  const hashGrad = (ix: number, iy: number, period: number): [number, number] => {
+    const wx = ((ix % period) + period) % period;
+    const wy = ((iy % period) + period) % period;
+    const h = Math.sin(wx * 127.1 + wy * 311.7) * 43758.5453123;
+    const ang = (h - Math.floor(h)) * Math.PI * 2;
+    return [Math.cos(ang), Math.sin(ang)];
+  };
+
+  const smooth = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
+
+  const periodicNoise = (u: number, v: number, period: number): number => {
+    const x = u * period;
+    const y = v * period;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = x - ix;
+    const fy = y - iy;
+    const sx = smooth(fx);
+    const sy = smooth(fy);
+
+    const g00 = hashGrad(ix, iy, period);
+    const g10 = hashGrad(ix + 1, iy, period);
+    const g01 = hashGrad(ix, iy + 1, period);
+    const g11 = hashGrad(ix + 1, iy + 1, period);
+
+    const d00 = g00[0] * fx + g00[1] * fy;
+    const d10 = g10[0] * (fx - 1) + g10[1] * fy;
+    const d01 = g01[0] * fx + g01[1] * (fy - 1);
+    const d11 = g11[0] * (fx - 1) + g11[1] * (fy - 1);
+
+    const nx0 = d00 + (d10 - d00) * sx;
+    const nx1 = d01 + (d11 - d01) * sx;
+    return nx0 + (nx1 - nx0) * sy;
+  };
+
+  let minH = Infinity;
+  let maxH = -Infinity;
+  const octaves: ReadonlyArray<[number, number]> = [
+    [4, 0.5],
+    [8, 0.28],
+    [16, 0.14],
+    [32, 0.08],
+  ];
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      let val = 0;
+      for (const [period, amp] of octaves) {
+        val += periodicNoise(u, v, period) * amp;
+      }
+      heights[y * size + x] = val;
+      if (val < minH) minH = val;
+      if (val > maxH) maxH = val;
+    }
   }
-  const tex = new THREE.CanvasTexture(canvas);
+
+  const invRange = 1 / Math.max(maxH - minH, 0.0001);
+  for (let i = 0; i < heights.length; i++) {
+    heights[i] = (heights[i] - minH) * invRange;
+  }
+
+  const data = new Uint8Array(size * size * 4);
+  const slopeGain = size * 0.045;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+
+      const hC = heights[y * size + x];
+      const dX = (heights[y * size + xp] - heights[y * size + xm]) * slopeGain;
+      const dY = (heights[yp * size + x] - heights[ym * size + x]) * slopeGain;
+      const caustic = Math.pow(Math.max(0, 1 - Math.abs(hC * 2 - 1)), 2.8);
+
+      const idx = (y * size + x) * 4;
+      data[idx] = THREE.MathUtils.clamp(Math.round((dX * 0.5 + 0.5) * 255), 0, 255);
+      data[idx + 1] = THREE.MathUtils.clamp(Math.round((dY * 0.5 + 0.5) * 255), 0, 255);
+      data[idx + 2] = THREE.MathUtils.clamp(Math.round(hC * 255), 0, 255);
+      data[idx + 3] = THREE.MathUtils.clamp(Math.round(caustic * 255), 0, 255);
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   tex.needsUpdate = true;
   return tex;
 }
@@ -344,14 +424,18 @@ export function createUnderwaterEnvironment(
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
   scene.add(skyDome);
 
-  // Organic non-grid ocean surface overhead (Snell's Window)
-  const surfaceGeo = new THREE.PlaneGeometry(380, 380, 96, 96);
+  // Shared pre-baked seamless wave/noise texture for fast water surface & god rays
+  const waveTex = createTileableWaveTexture(256);
+
+  // Organic non-grid ocean surface overhead (Snell's Window) — 3 texture lookups/px
+  const surfaceGeo = new THREE.PlaneGeometry(380, 380, 48, 48);
   surfaceGeo.rotateX(Math.PI / 2);
   const surfaceUniforms = {
     uTime: { value: 0 },
     uSunIntensity: { value: 1.15 },
     uClarity: { value: 0.65 },
     uBlueTint: { value: 0.75 },
+    uWaveMap: { value: waveTex },
   };
   const surfaceMat = new THREE.ShaderMaterial({
     transparent: true,
@@ -386,46 +470,36 @@ export function createUnderwaterEnvironment(
     `,
     fragmentShader: /* glsl */ `
       ${UNDERWATER_OPTICS_GLSL}
-      ${NOISE_GLSL}
       uniform float uTime;
       uniform float uSunIntensity;
       uniform float uClarity;
       uniform float uBlueTint;
+      uniform sampler2D uWaveMap;
       varying vec2 vUv;
       varying vec3 vWorldPos;
 
-      // Domain-warped rotated FBM + non-axial Gerstner ripples
-      float waveHeight(vec2 p, float t) {
-        vec2 warp = vec2(
-          uwGradNoise(p * 0.42 + vec2(t * 0.16, -t * 0.12)),
-          uwGradNoise(p * 0.42 + vec2(-t * 0.13 + 5.7, t * 0.18 - 3.2))
-        );
-        vec2 q = p + warp * 0.85;
-
-        float h = 0.0;
-        h += uwFbm(q * 0.55 + vec2(t * 0.18, t * 0.09)) * 0.78;
-        h += sin(dot(q, vec2(1.48, 0.88)) + t * 1.45) * 0.11;
-        h += sin(dot(q, vec2(-0.74, 1.62)) + t * 1.78 + 1.9) * 0.085;
-        h += sin(dot(q, vec2(0.52, -1.74)) + t * 1.24 + 4.1) * 0.068;
-        h += sin(dot(q, vec2(-2.25, -0.92)) + t * 2.25 + 2.7) * 0.042;
-        h += uwGradNoise(q * 2.6 - vec2(t * 0.42, -t * 0.35)) * 0.14;
-
-        return h;
-      }
+      const mat2 ROT_A = mat2(0.7986, -0.6018, 0.6018, 0.7986); // ~37 deg
+      const mat2 ROT_B = mat2(0.8746, 0.4848, -0.4848, 0.8746); // ~-29 deg
 
       void main() {
-        vec2 p = vWorldPos.xz * 0.095;
-        float eps = 0.085;
-        float hC = waveHeight(p, uTime);
-        float hX = waveHeight(p + vec2(eps, 0.0), uTime);
-        float hZ = waveHeight(p + vec2(0.0, eps), uTime);
+        vec2 baseUv = vWorldPos.xz * 0.011;
 
-        vec3 N = normalize(vec3((hC - hX) * 2.6, -1.0, (hC - hZ) * 2.6));
+        // 3 rotated, non-commensurate scrolling samples eliminate all visible tiling or grid lines
+        vec4 w0 = texture2D(uWaveMap, baseUv + vec2(uTime * 0.018, -uTime * 0.012));
+        vec4 w1 = texture2D(uWaveMap, ROT_A * baseUv * 1.63 + vec2(-uTime * 0.022, uTime * 0.016));
+        vec4 w2 = texture2D(uWaveMap, ROT_B * baseUv * 2.71 + vec2(uTime * 0.028, uTime * 0.024));
+
+        vec2 slope = (w0.rg * 2.0 - 1.0) * 0.52
+                   + (w1.rg * 2.0 - 1.0) * 0.34
+                   + (w2.rg * 2.0 - 1.0) * 0.22;
+        float crest = w0.b * 0.5 + w1.b * 0.32 + w2.b * 0.18;
+        float causticNet = pow(clamp(w0.a * 0.42 + w1.a * 0.36 + w2.a * 0.22, 0.0, 1.0), 1.6);
+
+        vec3 N = normalize(vec3(slope.x * 1.45, -1.0, slope.y * 1.45));
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 viewDir = -V;
         vec3 sunDir = normalize(vec3(0.08, 0.96, 0.04));
 
-        // Snell's window critical-angle transition from underneath the water surface
         float cosTheta = clamp(dot(N, V), 0.0, 1.0);
         float snellWindow = smoothstep(0.26, 0.74, cosTheta);
 
@@ -433,15 +507,13 @@ export function createUnderwaterEnvironment(
         float specBroad = pow(max(dot(R, -sunDir), 0.0), 6.0);
         float specSharp = pow(max(dot(R, -sunDir), 0.0), 26.0);
 
-        float crest = smoothstep(-0.18, 0.56, hC);
-        float causticNet = pow(clamp(1.0 - abs(uwGradNoise(p * 1.9 + vec2(uTime * 0.25, -uTime * 0.2))), 0.0, 1.0), 4.0);
         float brightCenter = smoothstep(105.0, 10.0, length(vWorldPos.xz));
 
         vec3 backdrop = sampleUnderwaterBackdrop(viewDir, uSunIntensity, uClarity, uBlueTint);
         vec3 deepWater = mix(vec3(0.18, 0.25, 0.29), vec3(0.04, 0.28, 0.42), uBlueTint);
         vec3 deepTIR = mix(backdrop * 0.92, deepWater, 0.35);
         vec3 refractLow = mix(vec3(0.42, 0.52, 0.56), vec3(0.14, 0.56, 0.72), uBlueTint);
-        vec3 skyRefract = mix(refractLow, vec3(0.76, 0.96, 1.0), crest * 0.65 + brightCenter * 0.35);
+        vec3 skyRefract = mix(refractLow, vec3(0.76, 0.96, 1.0), smoothstep(0.22, 0.82, crest) * 0.65 + brightCenter * 0.35);
 
         vec3 col = mix(deepTIR, skyRefract, snellWindow);
         col += vec3(0.92, 0.99, 1.0) * (causticNet * 0.45 + specBroad * 0.48) * snellWindow * (0.45 + brightCenter * 0.65);
@@ -471,6 +543,7 @@ export function createUnderwaterEnvironment(
     uClarity: { value: 0.65 },
     uBlueTint: { value: 0.75 },
     uOpacity: { value: 0.14 },
+    uWaveMap: { value: waveTex },
   };
   const rayMat = new THREE.ShaderMaterial({
     transparent: true,
@@ -494,12 +567,12 @@ export function createUnderwaterEnvironment(
       }
     `,
     fragmentShader: /* glsl */ `
-      ${NOISE_GLSL}
       uniform float uTime;
       uniform float uSunIntensity;
       uniform float uClarity;
       uniform float uBlueTint;
       uniform float uOpacity;
+      uniform sampler2D uWaveMap;
       varying vec2 vUv;
       varying vec3 vNormalWorld;
       varying vec3 vViewDir;
@@ -512,11 +585,11 @@ export function createUnderwaterEnvironment(
         float vertFade = smoothstep(0.0, 0.62, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
         float fresnel = pow(abs(dot(normalize(vNormalWorld), normalize(vViewDir))), 1.35);
 
-        // Organic noise streaks synced to gentle overhead motion (zero periodic stripes)
-        float n1 = uwGradNoise(vec2(vUv.x * 4.8 + vSeed, uTime * 0.18 + vUv.y * 0.35));
-        float n2 = uwGradNoise(vec2(vUv.x * 9.6 - vSeed * 0.7, -uTime * 0.14 + vUv.y * 0.25 + 4.3));
-        float organicStreak = smoothstep(-0.55, 0.65, n1 * 0.65 + n2 * 0.45);
-        float pulse = 0.84 + 0.16 * uwGradNoise(vec2(vSeed, uTime * 0.28));
+        // Fast pre-baked noise texture lookups replace per-pixel gradient noise on overlapping beams
+        float n1 = texture2D(uWaveMap, vec2(vUv.x * 0.42 + vSeed * 0.11, uTime * 0.018 + vUv.y * 0.08)).b;
+        float n2 = texture2D(uWaveMap, vec2(vUv.x * 0.86 - vSeed * 0.07, -uTime * 0.014 + vUv.y * 0.06 + 0.37)).b;
+        float organicStreak = smoothstep(0.22, 0.82, n1 * 0.62 + n2 * 0.38);
+        float pulse = 0.84 + 0.16 * n1;
 
         float clarityFactor = mix(0.65, 1.15, uClarity);
         float alpha = edgeFade * vertFade * fresnel * (0.35 + organicStreak * 0.65) * pulse * uOpacity * uSunIntensity * clarityFactor;
@@ -573,7 +646,7 @@ export function createUnderwaterEnvironment(
     }
   };
 
-  // Marine snow particles
+  // Marine snow particles — 100% GPU vertex shader animation (zero CPU loop & zero upload)
   const particleCount = 650;
   const particlePositions = new Float32Array(particleCount * 3);
   const particleSeeds = new Float32Array(particleCount);
@@ -589,20 +662,60 @@ export function createUnderwaterEnvironment(
     'position',
     new THREE.BufferAttribute(particlePositions, 3),
   );
-  const particleTex = createSoftParticleTexture();
-  const particleMat = new THREE.PointsMaterial({
-    size: 0.36,
-    map: particleTex,
+  particleGeo.setAttribute(
+    'aSeed',
+    new THREE.BufferAttribute(particleSeeds, 1),
+  );
+  const particleUniforms = {
+    uTime: { value: 0 },
+    uPixelRatio: { value: renderer.getPixelRatio() },
+    uColor: { value: new THREE.Color('#9ce4f8') },
+    uFogDensity: { value: getFogDensity(0.65) },
+  };
+  const particleMat = new THREE.ShaderMaterial({
     transparent: true,
-    opacity: 0.34,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    color: '#9ce4f8',
+    uniforms: particleUniforms,
+    vertexShader: /* glsl */ `
+      attribute float aSeed;
+      uniform float uTime;
+      uniform float uPixelRatio;
+      varying float vViewDist;
+      void main() {
+        vec3 p = position;
+        p.x += sin(uTime * 0.28 + aSeed) * 1.4;
+        p.z += cos(uTime * 0.21 + aSeed * 1.3) * 0.9;
+        float speed = 0.42 + fract(aSeed * 0.618) * 0.35;
+        p.y = mod(p.y - uTime * speed + 32.0, 72.0) - 32.0;
+
+        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+        vViewDist = -mvPosition.z;
+        gl_PointSize = clamp((13.0 * uPixelRatio) / max(vViewDist, 1.0), 1.0, 6.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uFogDensity;
+      varying float vViewDist;
+      void main() {
+        float d = length(gl_PointCoord - vec2(0.5)) * 2.0;
+        if (d > 1.0) discard;
+        float soft = pow(1.0 - d, 2.2);
+        float fogFade = exp(-vViewDist * uFogDensity * 1.15);
+        gl_FragColor = vec4(uColor, soft * 0.36 * fogFade);
+      }
+    `,
   });
   const marineSnow = new THREE.Points(particleGeo, particleMat);
   scene.add(marineSnow);
 
   let currentShadowSize: number = 1024;
+  let lastClarity = -1;
+  let lastSun = -1;
+  let lastBlueTint = -1;
+  let lastShadows: boolean | null = null;
 
   // Reusable color pairs for zero-allocation Blue Tint white-balance adjustment
   const sunNeutral = new THREE.Color('#fffdf7');
@@ -626,33 +739,52 @@ export function createUnderwaterEnvironment(
   ) => {
     const clarity = THREE.MathUtils.clamp(envParams.waterClarity, 0, 1);
     const blueTint = THREE.MathUtils.clamp(envParams.blueTint, 0, 1);
-
-    fog.density = getFogDensity(clarity);
-    fog.color.lerpColors(fogNeutral, fogBlue, blueTint);
-    skyUniforms.uClarity.value = clarity;
-    surfaceUniforms.uClarity.value = clarity;
-    rayUniforms.uClarity.value = clarity;
-
-    skyUniforms.uBlueTint.value = blueTint;
-    surfaceUniforms.uBlueTint.value = blueTint;
-    rayUniforms.uBlueTint.value = blueTint;
-
     const sun = envParams.sunlightIntensity;
-    sunLight.intensity = 2.4 * sun;
-    sunLight.color.lerpColors(sunNeutral, sunBlue, blueTint);
-    hemiLight.intensity = 0.72 + sun * 0.42;
-    hemiLight.color.lerpColors(hemiSkyNeutral, hemiSkyBlue, blueTint);
-    hemiLight.groundColor.lerpColors(hemiGroundNeutral, hemiGroundBlue, blueTint);
-    bounceLight.color.lerpColors(bounceNeutral, bounceBlue, blueTint);
-    rimLight.color.lerpColors(rimNeutral, rimBlue, blueTint);
-    particleMat.color.lerpColors(snowNeutral, snowBlue, blueTint);
 
-    skyUniforms.uSunIntensity.value = sun;
-    surfaceUniforms.uSunIntensity.value = sun;
-    rayUniforms.uSunIntensity.value = sun;
+    const clarityChanged = Math.abs(clarity - lastClarity) > 0.0005;
+    const blueChanged = Math.abs(blueTint - lastBlueTint) > 0.0005;
+    const sunChanged = Math.abs(sun - lastSun) > 0.0005;
 
-    renderer.shadowMap.enabled = graphics.shadows;
-    sunLight.castShadow = graphics.shadows;
+    if (clarityChanged) {
+      lastClarity = clarity;
+      const density = getFogDensity(clarity);
+      fog.density = density;
+      skyUniforms.uClarity.value = clarity;
+      surfaceUniforms.uClarity.value = clarity;
+      rayUniforms.uClarity.value = clarity;
+      particleUniforms.uFogDensity.value = density;
+    }
+
+    if (blueChanged) {
+      lastBlueTint = blueTint;
+      fog.color.lerpColors(fogNeutral, fogBlue, blueTint);
+      skyUniforms.uBlueTint.value = blueTint;
+      surfaceUniforms.uBlueTint.value = blueTint;
+      rayUniforms.uBlueTint.value = blueTint;
+
+      sunLight.color.lerpColors(sunNeutral, sunBlue, blueTint);
+      hemiLight.color.lerpColors(hemiSkyNeutral, hemiSkyBlue, blueTint);
+      hemiLight.groundColor.lerpColors(hemiGroundNeutral, hemiGroundBlue, blueTint);
+      bounceLight.color.lerpColors(bounceNeutral, bounceBlue, blueTint);
+      rimLight.color.lerpColors(rimNeutral, rimBlue, blueTint);
+      particleUniforms.uColor.value.lerpColors(snowNeutral, snowBlue, blueTint);
+    }
+
+    if (sunChanged) {
+      lastSun = sun;
+      sunLight.intensity = 2.4 * sun;
+      hemiLight.intensity = 0.72 + sun * 0.42;
+      skyUniforms.uSunIntensity.value = sun;
+      surfaceUniforms.uSunIntensity.value = sun;
+      rayUniforms.uSunIntensity.value = sun;
+    }
+
+    if (lastShadows !== graphics.shadows) {
+      lastShadows = graphics.shadows;
+      renderer.shadowMap.enabled = graphics.shadows;
+      sunLight.castShadow = graphics.shadows;
+    }
+
     if (graphics.shadowMapSize !== currentShadowSize) {
       currentShadowSize = graphics.shadowMapSize;
       sunLight.shadow.mapSize.set(currentShadowSize, currentShadowSize);
@@ -673,19 +805,8 @@ export function createUnderwaterEnvironment(
     skyUniforms.uTime.value = elapsed;
     surfaceUniforms.uTime.value = elapsed;
     rayUniforms.uTime.value = elapsed;
-
-    const posAttr = particleGeo.getAttribute(
-      'position',
-    ) as THREE.BufferAttribute;
-    const arr = posAttr.array as Float32Array;
-    for (let i = 0; i < particleCount; i++) {
-      const idx = i * 3;
-      const seed = particleSeeds[i];
-      arr[idx] += Math.sin(elapsed * 0.28 + seed) * 0.007;
-      arr[idx + 1] -= 0.005 + (i % 5) * 0.001;
-      if (arr[idx + 1] < -32) arr[idx + 1] = 40;
-    }
-    posAttr.needsUpdate = true;
+    particleUniforms.uTime.value = elapsed;
+    particleUniforms.uPixelRatio.value = renderer.getPixelRatio();
 
     applySettings(envParams, graphics);
   };
@@ -693,6 +814,8 @@ export function createUnderwaterEnvironment(
   const dispose = () => {
     scene.environment = null;
     envRT.dispose();
+
+    waveTex.dispose();
 
     skyGeo.dispose();
     skyMat.dispose();
@@ -705,7 +828,6 @@ export function createUnderwaterEnvironment(
 
     particleGeo.dispose();
     particleMat.dispose();
-    particleTex.dispose();
 
     if (sunLight.shadow.map) {
       sunLight.shadow.map.dispose();

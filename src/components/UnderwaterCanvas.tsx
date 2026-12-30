@@ -131,12 +131,22 @@ export function UnderwaterCanvas({
     composer.addPass(renderPass);
 
     const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(initialW, initialH),
+      new THREE.Vector2(
+        Math.max(1, Math.floor(initialW * initialDpr * 0.5)),
+        Math.max(1, Math.floor(initialH * initialDpr * 0.5)),
+      ),
       0.28,
       0.52,
       0.8,
     );
     composer.addPass(bloomPass);
+
+    const syncBloomResolution = (w: number, h: number, dpr: number) => {
+      bloomPass.setSize(
+        Math.max(1, Math.floor(w * dpr * 0.5)),
+        Math.max(1, Math.floor(h * dpr * 0.5)),
+      );
+    };
 
     const outputPass = new OutputPass();
     composer.addPass(outputPass);
@@ -178,7 +188,8 @@ export function UnderwaterCanvas({
     );
     sardineMesh.customDepthMaterial = sardineAsset.depthMaterial;
     sardineMesh.frustumCulled = false;
-    sardineMesh.castShadow = graphicsRef.current.shadows;
+    // Skip expensive sardine depth-pass shadows; hero Kampachi still casts shadows onto the school
+    sardineMesh.castShadow = false;
     sardineMesh.receiveShadow = graphicsRef.current.shadows;
     sardineMesh.count = engine.boidCount;
     sardineMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -259,7 +270,7 @@ export function UnderwaterCanvas({
       renderer.setSize(w, h, false);
       composer.setPixelRatio(dpr);
       composer.setSize(w, h);
-      bloomPass.resolution.set(w, h);
+      syncBloomResolution(w, h, dpr);
     };
 
     const resizeObserver = new ResizeObserver(handleResize);
@@ -290,10 +301,10 @@ export function UnderwaterCanvas({
         renderer.setSize(lastWidth, lastHeight, false);
         composer.setPixelRatio(targetDpr);
         composer.setSize(lastWidth, lastHeight);
+        syncBloomResolution(lastWidth, lastHeight, targetDpr);
       }
 
-      if (sardineMesh.castShadow !== curGraphics.shadows) {
-        sardineMesh.castShadow = curGraphics.shadows;
+      if (predatorMesh.castShadow !== curGraphics.shadows) {
         sardineMesh.receiveShadow = curGraphics.shadows;
         predatorMesh.castShadow = curGraphics.shadows;
         predatorMesh.receiveShadow = curGraphics.shadows;

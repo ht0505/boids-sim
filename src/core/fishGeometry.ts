@@ -15,7 +15,7 @@ export interface FishSwimUniforms {
 
 export interface FishAssetBundle {
   geometry: THREE.BufferGeometry;
-  material: THREE.MeshPhysicalMaterial;
+  material: THREE.MeshStandardMaterial;
   depthMaterial: THREE.MeshDepthMaterial;
   uniforms: FishSwimUniforms;
   dispose: () => void;
@@ -47,6 +47,9 @@ interface BodyProfile {
   eyeT: number;
   eyeYOffsetFrac: number;
   eyeRadius: number;
+  includeEyeDomes?: boolean;
+  thinFins?: boolean;
+  finSegScale?: number;
 }
 
 class IndexedMeshBuilder {
@@ -122,6 +125,35 @@ class IndexedMeshBuilder {
       this.addTri(rootR[s], midR[s], midR[s + 1]);
       this.addTri(midR[s], tipV[s + 1], midR[s + 1]);
       this.addTri(midR[s], tipV[s], tipV[s + 1]);
+    }
+  }
+
+  /** Lightweight double-sided thin fin strip (4× fewer triangles than diamond-section fins). */
+  public addThinFinStrip(
+    segments: number,
+    rootPointAt: (k: number) => [number, number, number, number, number],
+    tipPointAt: (k: number) => [number, number, number, number, number],
+  ): void {
+    const rA: number[] = [];
+    const tA: number[] = [];
+    const rB: number[] = [];
+    const tB: number[] = [];
+
+    for (let s = 0; s <= segments; s++) {
+      const k = s / segments;
+      const r = rootPointAt(k);
+      const t = tipPointAt(k);
+      rA.push(this.addVertex(r[0], r[1], r[2], r[3], r[4]));
+      tA.push(this.addVertex(t[0], t[1], t[2], t[3], t[4]));
+      rB.push(this.addVertex(r[0], r[1], r[2], r[3], r[4]));
+      tB.push(this.addVertex(t[0], t[1], t[2], t[3], t[4]));
+    }
+
+    for (let s = 0; s < segments; s++) {
+      this.addTri(rA[s], rA[s + 1], tA[s + 1]);
+      this.addTri(rA[s], tA[s + 1], tA[s]);
+      this.addTri(rB[s], tB[s + 1], rB[s + 1]);
+      this.addTri(rB[s], tB[s], tB[s + 1]);
     }
   }
 
@@ -278,30 +310,59 @@ function buildFishGeometry(profile: BodyProfile): {
     builder.addTri(peduncleCenterId, lastRing[jNext], lastRing[j]);
   }
 
-  // 3D Sculpted Eyeballs embedded flush on both sides of the head
-  const eyeZ = bodyZ(profile.eyeT);
-  const eyeY = spineYAt(profile.eyeT) + heightAt(profile.eyeT) * profile.eyeYOffsetFrac;
-  const eyeX = widthAt(profile.eyeT) * 0.9;
-  const eyeU = 0.02 + profile.eyeT * 0.8;
-  const eyeV = 0.5 + profile.eyeYOffsetFrac * 0.48;
-  const eyeURad = (profile.eyeRadius / length) * 0.8;
-  const eyeVRad = (profile.eyeRadius / (heightAt(0.32) * 2)) * 0.48;
+  const includeEyeDomes = profile.includeEyeDomes ?? true;
+  const thinFins = profile.thinFins ?? false;
+  const segScale = profile.finSegScale ?? 1;
+  const finSegs = (base: number) => Math.max(2, Math.round(base * segScale));
 
-  for (const side of [1, -1]) {
-    builder.addEyeDome(
-      side * eyeX,
-      eyeY,
-      eyeZ,
-      profile.eyeRadius,
-      side,
-      eyeU,
-      eyeV,
-      eyeURad,
-      eyeVRad,
-    );
+  const addFin = (
+    segments: number,
+    rootPointAt: (k: number) => [number, number, number, number, number],
+    tipPointAt: (k: number) => [number, number, number, number, number],
+    thicknessDir: [number, number, number],
+    baseThickness: number,
+    midThickness: number,
+  ) => {
+    if (thinFins) {
+      builder.addThinFinStrip(segments, rootPointAt, tipPointAt);
+    } else {
+      builder.addSculptedFinStrip(
+        segments,
+        rootPointAt,
+        tipPointAt,
+        thicknessDir,
+        baseThickness,
+        midThickness,
+      );
+    }
+  };
+
+  // 3D Sculpted Eyeballs embedded flush on both sides of the head (skipped for Lv.1 sardines)
+  if (includeEyeDomes) {
+    const eyeZ = bodyZ(profile.eyeT);
+    const eyeY = spineYAt(profile.eyeT) + heightAt(profile.eyeT) * profile.eyeYOffsetFrac;
+    const eyeX = widthAt(profile.eyeT) * 0.9;
+    const eyeU = 0.02 + profile.eyeT * 0.8;
+    const eyeV = 0.5 + profile.eyeYOffsetFrac * 0.48;
+    const eyeURad = (profile.eyeRadius / length) * 0.8;
+    const eyeVRad = (profile.eyeRadius / (heightAt(0.32) * 2)) * 0.48;
+
+    for (const side of [1, -1]) {
+      builder.addEyeDome(
+        side * eyeX,
+        eyeY,
+        eyeZ,
+        profile.eyeRadius,
+        side,
+        eyeU,
+        eyeV,
+        eyeURad,
+        eyeVRad,
+      );
+    }
   }
 
-  // Sculpted 3D forked lunate caudal (tail) fin
+  // Forked lunate caudal (tail) fin
   const tailBaseZ = bodyZ(0.95);
   const tailBaseY = spineYAt(0.95);
   const tailBaseH = heightAt(0.95) * 0.88;
@@ -310,8 +371,8 @@ function buildFishGeometry(profile: BodyProfile): {
   const tailThick = widthAt(0.96) * 0.34;
 
   for (const side of [1, -1]) {
-    builder.addSculptedFinStrip(
-      9,
+    addFin(
+      finSegs(9),
       (k) => [
         0,
         tailBaseY + side * tailBaseH * (0.04 + k * 0.96),
@@ -331,11 +392,11 @@ function buildFishGeometry(profile: BodyProfile): {
     );
   }
 
-  // Sculpted dorsal fin(s)
+  // Dorsal fin(s)
   const buildDorsal = (startT: number, endT: number, peakH: number, segs: number) => {
     const finThick = widthAt((startT + endT) * 0.5) * 0.07;
-    builder.addSculptedFinStrip(
-      segs,
+    addFin(
+      finSegs(segs),
       (k) => {
         const t = startT + (endT - startT) * k;
         return [
@@ -376,8 +437,8 @@ function buildFishGeometry(profile: BodyProfile): {
   // Anal fin
   {
     const finThick = widthAt(0.7) * 0.06;
-    builder.addSculptedFinStrip(
-      5,
+    addFin(
+      finSegs(5),
       (k) => {
         const t = profile.analStart + (profile.analEnd - profile.analStart) * k;
         return [
@@ -415,8 +476,8 @@ function buildFishGeometry(profile: BodyProfile): {
     const pThick = heightAt(t) * 0.032;
 
     for (const side of [1, -1]) {
-      builder.addSculptedFinStrip(
-        6,
+      addFin(
+        finSegs(6),
         (k) => [
           side * (baseW - k * baseW * 0.08),
           baseY + (0.14 - k * 0.34) * heightAt(t),
@@ -451,8 +512,8 @@ function buildFishGeometry(profile: BodyProfile): {
     const pvThick = heightAt(t) * 0.025;
 
     for (const side of [1, -1]) {
-      builder.addSculptedFinStrip(
-        4,
+      addFin(
+        finSegs(4),
         (k) => [
           side * baseW,
           baseY - k * profile.pelvicHeight * 0.22,
@@ -1325,8 +1386,8 @@ function createKampachiTextures(eyeU: number, eyeV: number): {
   };
 }
 
-function attachSwimShaderToPhysicalMaterial(
-  material: THREE.MeshPhysicalMaterial,
+function attachSwimShaderToMaterial(
+  material: THREE.MeshStandardMaterial,
   uniforms: FishSwimUniforms,
   cacheKey: string,
 ): void {
@@ -1505,10 +1566,10 @@ export function createSardineAsset(): FishAssetBundle {
   const eyeYOffsetFrac = 0.14;
 
   const { geometry, halfLen } = buildFishGeometry({
-    // Sleeker kamasu-leaning pelagic silhouette (~8.8:1 L/H, ~19.6:1 L/W)
+    // Sleeker kamasu-leaning pelagic silhouette — Lv.1 optimized (~380 triangles/fish)
     length: 3.45,
-    lengthSegs: 32,
-    radialSegs: 20,
+    lengthSegs: 14,
+    radialSegs: 10,
     heightAt: (t) => smoothProfile(t, 0.012, 0.34, 0.195, 0.036, 0.74, 1.52),
     widthAt: (t) => smoothProfile(t, 0.01, 0.31, 0.088, 0.018, 0.76, 1.44),
     spineYAt: (t) => Math.sin(t * Math.PI) * 0.012 - t * 0.005,
@@ -1530,6 +1591,9 @@ export function createSardineAsset(): FishAssetBundle {
     eyeT,
     eyeYOffsetFrac,
     eyeRadius: 0.048,
+    includeEyeDomes: false,
+    thinFins: true,
+    finSegScale: 0.45,
   });
 
   const eyeU = 0.02 + eyeT * 0.8;
@@ -1548,8 +1612,8 @@ export function createSardineAsset(): FishAssetBundle {
     uBlueTint: { value: 0.75 },
   };
 
-  // roughness=1.0 & metalness=1.0 so roughnessMap / metalnessMap carry exact calibrated PBR values
-  const material = new THREE.MeshPhysicalMaterial({
+  // Lv.1: MeshStandardMaterial skips expensive clearcoat/iridescence BRDF passes for high FPS
+  const material = new THREE.MeshStandardMaterial({
     map: textures.map,
     roughnessMap: textures.roughnessMap,
     metalnessMap: textures.metalnessMap,
@@ -1557,14 +1621,9 @@ export function createSardineAsset(): FishAssetBundle {
     normalScale: new THREE.Vector2(0.28, 0.28),
     metalness: 1.0,
     roughness: 1.0,
-    clearcoat: 0.34,
-    clearcoatRoughness: 0.22,
-    iridescence: 0.38,
-    iridescenceIOR: 1.38,
-    iridescenceThicknessRange: [180, 420],
-    envMapIntensity: 1.05,
+    envMapIntensity: 1.12,
   });
-  attachSwimShaderToPhysicalMaterial(material, uniforms, 'sardine-phys-v4');
+  attachSwimShaderToMaterial(material, uniforms, 'sardine-std-v5');
   const depthMaterial = createFishDepthMaterial(uniforms, 'sardine-depth-v4');
 
   return {
@@ -1649,7 +1708,7 @@ export function createKampachiAsset(): FishAssetBundle {
     iridescenceThicknessRange: [200, 380],
     envMapIntensity: 0.98,
   });
-  attachSwimShaderToPhysicalMaterial(material, uniforms, 'kampachi-phys-v4');
+  attachSwimShaderToMaterial(material, uniforms, 'kampachi-phys-v4');
   const depthMaterial = createFishDepthMaterial(uniforms, 'kampachi-depth-v4');
 
   return {
