@@ -582,14 +582,23 @@ export function ControlPanel({
           </div>
 
           <div className="preset-note notranslate" translate="no">
-            {`Shared criteria (WebGL2 & WebGPU): DPR ${graphics.dpr.toFixed(2)} · Map ${graphics.shadowMapSize} · Mesh ${graphics.fishDetail === 'low' ? 'Low' : 'High'} · MSAA ${graphics.antialias ? '4×' : 'OFF'}`}
+            {`Shared: DPR ${graphics.dpr.toFixed(2)} · Map ${graphics.shadowMapSize} · ${graphics.fishDetail === 'swarm' ? 'Swarm' : graphics.fishDetail === 'low' ? 'Low' : 'High'} · ${graphics.fishShading === 'fast' ? 'Fast' : 'PBR'} · MSAA ${graphics.antialias ? '4×' : 'OFF'}`}
           </div>
 
           <div className="panel-divider" />
 
           <div className="fish-detail-row">
             <span className="control-label">Fish Mesh</span>
-            <div className="fish-detail-toggle">
+            <div className="fish-detail-toggle-3">
+              <button
+                type="button"
+                className={`seg-btn ${
+                  graphics.fishDetail === 'swarm' ? 'active' : ''
+                }`}
+                onClick={() => onGraphicsChange({ fishDetail: 'swarm' })}
+              >
+                Swarm (52t)
+              </button>
               <button
                 type="button"
                 className={`seg-btn ${
@@ -607,6 +616,32 @@ export function ControlPanel({
                 onClick={() => onGraphicsChange({ fishDetail: 'high' })}
               >
                 High (380t)
+              </button>
+            </div>
+          </div>
+
+          <div className="fish-detail-row">
+            <span className="control-label">Fish Shading</span>
+            <div className="fish-detail-toggle">
+              <button
+                type="button"
+                className={`seg-btn ${
+                  graphics.fishShading === 'pbr' ? 'active' : ''
+                }`}
+                title="Full PBR (4 textures, normal map, IBL, shadows)"
+                onClick={() => onGraphicsChange({ fishShading: 'pbr' })}
+              >
+                PBR
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${
+                  graphics.fishShading === 'fast' ? 'active' : ''
+                }`}
+                title="Analytical metallic shading (1 texture, no IBL/shadows, much faster)"
+                onClick={() => onGraphicsChange({ fishShading: 'fast' })}
+              >
+                Fast
               </button>
             </div>
           </div>

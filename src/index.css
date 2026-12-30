@@ -395,6 +395,12 @@ body,
   gap: 4px;
 }
 
+.fish-detail-toggle-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
 .seg-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;

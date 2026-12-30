@@ -379,7 +379,8 @@ export function createUnderwaterEnvironment(
   const waveTex = createTileableWaveTexture(256);
 
   // Underwater gradient sky dome (identical sampleUnderwaterBackdrop as fish scattering)
-  const skyGeo = new THREE.SphereGeometry(280, 40, 28);
+  // renderOrder = 1000 lets opaque fish fill the depth buffer first (hardware Early-Z rejection)
+  const skyGeo = new THREE.SphereGeometry(280, 24, 16);
   const skyUniforms = {
     uTime: { value: 0 },
     uSunIntensity: { value: 1.15 },
@@ -425,10 +426,11 @@ export function createUnderwaterEnvironment(
     `,
   });
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
+  skyDome.renderOrder = 1000;
   scene.add(skyDome);
 
   // Organic non-grid ocean surface overhead (Snell's Window) — 3 texture lookups/px
-  const surfaceGeo = new THREE.PlaneGeometry(380, 380, 48, 48);
+  const surfaceGeo = new THREE.PlaneGeometry(380, 380, 32, 32);
   surfaceGeo.rotateX(Math.PI / 2);
   const surfaceUniforms = {
     uTime: { value: 0 },
@@ -579,11 +581,12 @@ export function createUnderwaterEnvironment(
       varying float vSeed;
 
       void main() {
-        float edgeFade = sin(vUv.x * 3.14159265);
-        edgeFade = pow(clamp(edgeFade, 0.0, 1.0), 2.1);
+        float e = clamp(sin(vUv.x * 3.14159265), 0.0, 1.0);
+        float edgeFade = e * e;
 
         float vertFade = smoothstep(0.0, 0.62, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
-        float fresnel = pow(abs(dot(normalize(vNormalWorld), normalize(vViewDir))), 1.35);
+        float ndv = abs(dot(normalize(vNormalWorld), normalize(vViewDir)));
+        float fresnel = ndv * sqrt(ndv);
 
         // Fast pre-baked noise texture lookups replace per-pixel gradient noise on overlapping beams
         float n1 = texture2D(uWaveMap, vec2(vUv.x * 0.42 + vSeed * 0.11, uTime * 0.018 + vUv.y * 0.08)).b;
@@ -595,7 +598,7 @@ export function createUnderwaterEnvironment(
         float alpha = edgeFade * vertFade * fresnel * (0.35 + organicStreak * 0.65) * pulse * uOpacity * uSunIntensity * clarityFactor;
         vec3 rayDeep = mix(vec3(0.58, 0.66, 0.70), vec3(0.16, 0.58, 0.74), uBlueTint);
         vec3 rayTop = mix(vec3(0.98, 0.99, 1.0), vec3(0.76, 0.96, 1.0), uBlueTint);
-        vec3 col = mix(rayDeep, rayTop, pow(vUv.y, 0.8));
+        vec3 col = mix(rayDeep, rayTop, vUv.y);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -702,7 +705,8 @@ export function createUnderwaterEnvironment(
       void main() {
         float d = length(gl_PointCoord - vec2(0.5)) * 2.0;
         if (d > 1.0) discard;
-        float soft = pow(1.0 - d, 2.2);
+        float s = 1.0 - d;
+        float soft = s * s;
         float fogFade = exp(-vViewDist * uFogDensity * 1.15);
         gl_FragColor = vec4(uColor, soft * 0.36 * fogFade);
       }

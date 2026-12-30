@@ -167,6 +167,9 @@ describe('Presets', () => {
     expect(GRAPHICS_PRESETS.mobile.settings.fishDetail).toBe('low');
     expect(GRAPHICS_PRESETS.standard.settings.fishDetail).toBe('high');
     expect(GRAPHICS_PRESETS.ultra.settings.fishDetail).toBe('high');
+    expect(GRAPHICS_PRESETS.mobile.settings.fishShading).toBe('fast');
+    expect(GRAPHICS_PRESETS.standard.settings.fishShading).toBe('pbr');
+    expect(GRAPHICS_PRESETS.ultra.settings.fishShading).toBe('pbr');
     expect(GRAPHICS_PRESETS.mobile.settings.antialias).toBe(false);
     expect(GRAPHICS_PRESETS.standard.settings.antialias).toBe(false);
     expect(GRAPHICS_PRESETS.ultra.settings.antialias).toBe(false);

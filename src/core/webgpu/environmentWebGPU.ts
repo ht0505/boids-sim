@@ -29,6 +29,7 @@ import {
   sRGBTransferEOTF,
   sin,
   smoothstep,
+  sqrt,
   texture,
   uniform,
   uv,
@@ -182,8 +183,8 @@ export function createUnderwaterEnvironmentWebGPU(
   rimLight.position.set(-18, 22, -34);
   scene.add(rimLight);
 
-  // Underwater gradient sky dome (TSL)
-  const skyGeo = new THREE.SphereGeometry(280, 40, 28);
+  // Underwater gradient sky dome (TSL) — renderOrder = 1000 enables hardware Early-Z rejection
+  const skyGeo = new THREE.SphereGeometry(280, 24, 16);
   const skyMat = new MeshBasicNodeMaterial();
   skyMat.side = THREE.BackSide;
   skyMat.depthWrite = false;
@@ -227,10 +228,11 @@ export function createUnderwaterEnvironmentWebGPU(
     );
   }
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
+  skyDome.renderOrder = 1000;
   scene.add(skyDome);
 
   // Organic non-grid ocean surface overhead (Snell's Window) — 3 texture lookups
-  const surfaceGeo = new THREE.PlaneGeometry(380, 380, 48, 48);
+  const surfaceGeo = new THREE.PlaneGeometry(380, 380, 32, 32);
   surfaceGeo.rotateX(Math.PI / 2);
   const surfaceMat = new MeshBasicNodeMaterial();
   surfaceMat.transparent = true;
@@ -400,12 +402,14 @@ export function createUnderwaterEnvironmentWebGPU(
   rayMat.fog = false;
   {
     const vUv = uv();
-    const edgeFade = pow(clamp(sin(vUv.x.mul(Math.PI)), 0.0, 1.0), 2.1);
+    const e = clamp(sin(vUv.x.mul(Math.PI)), 0.0, 1.0);
+    const edgeFade = e.mul(e);
     const vertFade = smoothstep(0.0, 0.62, vUv.y).mul(
       smoothstep(1.0, 0.86, vUv.y),
     );
     const viewDir = normalize(cameraPosition.sub(positionWorld));
-    const fresnel = pow(abs(dot(normalize(normalWorld), viewDir)), 1.35);
+    const ndv = abs(dot(normalize(normalWorld), viewDir));
+    const fresnel = ndv.mul(sqrt(ndv));
 
     const seed = positionWorld.x.mul(0.037).add(positionWorld.z.mul(0.053));
     const n1 = texture(
@@ -436,7 +440,7 @@ export function createUnderwaterEnvironmentWebGPU(
       vec3(0.76, 0.96, 1.0),
       opticsUniforms.uBlueTint,
     );
-    const rayCol = mix(rayDeep, rayTop, pow(vUv.y, 0.8));
+    const rayCol = mix(rayDeep, rayTop, vUv.y);
     rayMat.colorNode = mix(sRGBTransferEOTF(rayCol).mul(0.62), rayCol, bm);
     rayMat.opacityNode = edgeFade
       .mul(vertFade)
@@ -523,7 +527,8 @@ export function createUnderwaterEnvironmentWebGPU(
     particleMat.scaleNode = float(0.28);
     particleMat.colorNode = snowColor;
     const d = length(uv().sub(0.5)).mul(2.0);
-    const soft = pow(max(float(1.0).sub(d), 0.0), 2.2);
+    const s = max(float(1.0).sub(d), 0.0);
+    const soft = s.mul(s);
     const viewDist = length(positionWorld.sub(cameraPosition));
     const fogFade = exp(
       viewDist.mul(opticsUniforms.uFogDensity).mul(-1.15),

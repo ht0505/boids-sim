@@ -198,8 +198,15 @@ export default function UnderwaterWebGPUCanvas({
           environment.opticsUniforms,
         );
         sardineBundle.setDetail(graphicsRef.current.fishDetail);
-        sardineBundle.setReceiveShadow(graphicsRef.current.shadows);
-        scene.add(sardineBundle.lowMesh, sardineBundle.highMesh);
+        sardineBundle.setShading(
+          graphicsRef.current.fishShading,
+          graphicsRef.current.shadows,
+        );
+        scene.add(
+          sardineBundle.swarmMesh,
+          sardineBundle.lowMesh,
+          sardineBundle.highMesh,
+        );
 
         const kampachiBundle = createWebGPUKampachiMesh(
           environment.opticsUniforms,
@@ -258,6 +265,7 @@ export default function UnderwaterWebGPUCanvas({
         fpsMeter.reset(lastFrameTime);
         let elapsed = 0;
         let lastFishDetail = graphicsRef.current.fishDetail;
+        let lastFishShading = graphicsRef.current.fishShading;
 
         const onVisibilityChange = () => {
           if (!document.hidden) {
@@ -306,8 +314,15 @@ export default function UnderwaterWebGPUCanvas({
             sardineBundle.setDetail(lastFishDetail);
           }
 
+          if (curGraphics.fishShading !== lastFishShading) {
+            lastFishShading = curGraphics.fishShading;
+            sardineBundle.setShading(lastFishShading, curGraphics.shadows);
+          }
+
           if (kampachiBundle.mesh.castShadow !== curGraphics.shadows) {
-            sardineBundle.setReceiveShadow(curGraphics.shadows);
+            sardineBundle.setReceiveShadow(
+              curGraphics.fishShading === 'pbr' && curGraphics.shadows,
+            );
             kampachiBundle.mesh.castShadow = curGraphics.shadows;
             kampachiBundle.mesh.receiveShadow = curGraphics.shadows;
           }
@@ -472,6 +487,7 @@ export default function UnderwaterWebGPUCanvas({
           controls.dispose();
           environment.dispose();
           scene.remove(
+            sardineBundle.swarmMesh,
             sardineBundle.lowMesh,
             sardineBundle.highMesh,
             kampachiBundle.mesh,

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { FishDetail } from '../types/simulation';
 import { UNDERWATER_OPTICS_GLSL } from './environment';
 
 export interface FishSwimUniforms {
@@ -22,8 +23,10 @@ export interface FishAssetBundle {
 }
 
 export interface SardineAssetBundle extends FishAssetBundle {
+  swarmGeometry: THREE.BufferGeometry;
   lowGeometry: THREE.BufferGeometry;
   highGeometry: THREE.BufferGeometry;
+  fastMaterial: THREE.ShaderMaterial;
 }
 
 interface BodyProfile {
@@ -55,6 +58,7 @@ interface BodyProfile {
   includeEyeDomes?: boolean;
   thinFins?: boolean;
   finSegScale?: number;
+  skipMinorFins?: boolean;
 }
 
 class IndexedMeshBuilder {
@@ -439,104 +443,107 @@ function buildFishGeometry(profile: BodyProfile): {
     );
   }
 
-  // Anal fin
-  {
-    const finThick = widthAt(0.7) * 0.06;
-    addFin(
-      finSegs(5),
-      (k) => {
-        const t = profile.analStart + (profile.analEnd - profile.analStart) * k;
-        return [
-          0,
-          spineYAt(t) - heightAt(t) * 0.84,
-          bodyZ(t),
-          0.02 + t * 0.8,
-          0.11,
-        ];
-      },
-      (k) => {
-        const t = profile.analStart + (profile.analEnd - profile.analStart) * k;
-        const shape = Math.sin(Math.pow(k, 0.55) * Math.PI);
-        return [
-          0,
-          spineYAt(t) - heightAt(t) * 0.84 - profile.analHeight * shape,
-          bodyZ(t) - profile.analHeight * 0.5 * shape,
-          0.02 + t * 0.8,
-          0.02,
-        ];
-      },
-      [1, 0, 0],
-      finThick,
-      finThick * 0.4,
-    );
-  }
-
-  // Swept falcate paired pectoral fins
-  {
-    const t = profile.pectoralPos;
-    const baseZ = bodyZ(t);
-    const baseW = widthAt(t) * 0.88;
-    const baseY = spineYAt(t) - heightAt(t) * 0.24;
-    const rootU = 0.02 + t * 0.8;
-    const pThick = heightAt(t) * 0.032;
-
-    for (const side of [1, -1]) {
+  // Anal, pectoral, and pelvic fins (skipped on ultra-light Swarm 52t tier)
+  if (!profile.skipMinorFins) {
+    // Anal fin
+    {
+      const finThick = widthAt(0.7) * 0.06;
       addFin(
-        finSegs(6),
-        (k) => [
-          side * (baseW - k * baseW * 0.08),
-          baseY + (0.14 - k * 0.34) * heightAt(t),
-          baseZ - k * profile.pectoralLength * 0.2,
-          rootU + k * 0.04,
-          0.36 - k * 0.08,
-        ],
+        finSegs(5),
         (k) => {
-          const sweep = Math.sin(k * Math.PI * 0.88);
+          const t = profile.analStart + (profile.analEnd - profile.analStart) * k;
           return [
-            side * (baseW + profile.pectoralSpan * (0.25 + sweep * 0.78)),
-            baseY - heightAt(t) * (0.12 + k * 0.38),
-            baseZ - profile.pectoralLength * (0.35 + k * 0.68),
-            rootU + 0.14 + k * 0.05,
-            0.3 - k * 0.08,
+            0,
+            spineYAt(t) - heightAt(t) * 0.84,
+            bodyZ(t),
+            0.02 + t * 0.8,
+            0.11,
           ];
         },
-        [0, 1, 0],
-        pThick,
-        pThick * 0.35,
+        (k) => {
+          const t = profile.analStart + (profile.analEnd - profile.analStart) * k;
+          const shape = Math.sin(Math.pow(k, 0.55) * Math.PI);
+          return [
+            0,
+            spineYAt(t) - heightAt(t) * 0.84 - profile.analHeight * shape,
+            bodyZ(t) - profile.analHeight * 0.5 * shape,
+            0.02 + t * 0.8,
+            0.02,
+          ];
+        },
+        [1, 0, 0],
+        finThick,
+        finThick * 0.4,
       );
     }
-  }
 
-  // Subtle paired pelvic fins
-  {
-    const t = profile.pelvicPos;
-    const baseZ = bodyZ(t);
-    const baseY = spineYAt(t) - heightAt(t) * 0.78;
-    const baseW = widthAt(t) * 0.34;
-    const rootU = 0.02 + t * 0.8;
-    const pvThick = heightAt(t) * 0.025;
+    // Swept falcate paired pectoral fins
+    {
+      const t = profile.pectoralPos;
+      const baseZ = bodyZ(t);
+      const baseW = widthAt(t) * 0.88;
+      const baseY = spineYAt(t) - heightAt(t) * 0.24;
+      const rootU = 0.02 + t * 0.8;
+      const pThick = heightAt(t) * 0.032;
 
-    for (const side of [1, -1]) {
-      addFin(
-        finSegs(4),
-        (k) => [
-          side * baseW,
-          baseY - k * profile.pelvicHeight * 0.22,
-          baseZ - k * profile.pelvicLength * 0.28,
-          rootU + k * 0.04,
-          0.11,
-        ],
-        (k) => [
-          side * (baseW + profile.pelvicHeight * (0.2 + k * 0.26)),
-          baseY - profile.pelvicHeight * (0.45 + k * 0.58),
-          baseZ - profile.pelvicLength * (0.42 + k * 0.62),
-          rootU + 0.08 + k * 0.03,
-          0.03,
-        ],
-        [1, 0, 0],
-        pvThick,
-        pvThick * 0.4,
-      );
+      for (const side of [1, -1]) {
+        addFin(
+          finSegs(6),
+          (k) => [
+            side * (baseW - k * baseW * 0.08),
+            baseY + (0.14 - k * 0.34) * heightAt(t),
+            baseZ - k * profile.pectoralLength * 0.2,
+            rootU + k * 0.04,
+            0.36 - k * 0.08,
+          ],
+          (k) => {
+            const sweep = Math.sin(k * Math.PI * 0.88);
+            return [
+              side * (baseW + profile.pectoralSpan * (0.25 + sweep * 0.78)),
+              baseY - heightAt(t) * (0.12 + k * 0.38),
+              baseZ - profile.pectoralLength * (0.35 + k * 0.68),
+              rootU + 0.14 + k * 0.05,
+              0.3 - k * 0.08,
+            ];
+          },
+          [0, 1, 0],
+          pThick,
+          pThick * 0.35,
+        );
+      }
+    }
+
+    // Subtle paired pelvic fins
+    {
+      const t = profile.pelvicPos;
+      const baseZ = bodyZ(t);
+      const baseY = spineYAt(t) - heightAt(t) * 0.78;
+      const baseW = widthAt(t) * 0.34;
+      const rootU = 0.02 + t * 0.8;
+      const pvThick = heightAt(t) * 0.025;
+
+      for (const side of [1, -1]) {
+        addFin(
+          finSegs(4),
+          (k) => [
+            side * baseW,
+            baseY - k * profile.pelvicHeight * 0.22,
+            baseZ - k * profile.pelvicLength * 0.28,
+            rootU + k * 0.04,
+            0.11,
+          ],
+          (k) => [
+            side * (baseW + profile.pelvicHeight * (0.2 + k * 0.26)),
+            baseY - profile.pelvicHeight * (0.45 + k * 0.58),
+            baseZ - profile.pelvicLength * (0.42 + k * 0.62),
+            rootU + 0.08 + k * 0.03,
+            0.03,
+          ],
+          [1, 0, 0],
+          pvThick,
+          pvThick * 0.4,
+        );
+      }
     }
   }
 
@@ -1428,17 +1435,18 @@ function attachSwimShaderToMaterial(
         float lenTotal = max(uHalfLen * 2.0, 0.001);
         float htN = clamp((uHalfLen - position.z) / lenTotal, 0.0, 1.0);
         float ampN = uSwimAmp * aSwimAmp;
-        float bendEnvN = pow(htN, 1.65);
-        float dBendEnvDt = 1.65 * pow(max(htN, 0.0001), 0.65);
+        // Fast quadratic swim envelope replaces expensive pow(ht, 1.65) / pow(ht, 0.65)
+        float bendEnvN = htN * htN;
+        float dBendEnvDt = 2.0 * htN;
         float waveArgN = aPhase - htN * uWaveNum;
 
-        // Analytical lateral slope dx/dz rotates surface normal so metallic highlights ripple smoothly!
+        // Exact trig identity replaces atan + cos + sin with a single inversesqrt
         float dWaveDt = ampN * (dBendEnvDt * sin(waveArgN) - bendEnvN * uWaveNum * cos(waveArgN));
         float dTurnDt = aTurnBend * uTurnAmp * 2.0 * htN;
         float dxdz = -(dWaveDt + dTurnDt) / lenTotal;
-        float yawAngle = atan(dxdz);
-        float cYaw = cos(yawAngle);
-        float sYaw = sin(yawAngle);
+        float invHyp = inversesqrt(1.0 + dxdz * dxdz);
+        float cYaw = invHyp;
+        float sYaw = dxdz * invHyp;
         objectNormal = normalize(vec3(
           objectNormal.x * cYaw - objectNormal.z * sYaw,
           objectNormal.y,
@@ -1450,7 +1458,7 @@ function attachSwimShaderToMaterial(
         /* glsl */ `#include <begin_vertex>
         float htV = clamp((uHalfLen - transformed.z) / max(uHalfLen * 2.0, 0.001), 0.0, 1.0);
         float ampV = uSwimAmp * aSwimAmp;
-        float bendEnvV = pow(htV, 1.65);
+        float bendEnvV = htV * htV;
         float waveArgV = aPhase - htV * uWaveNum;
 
         float swimOffset = sin(waveArgV) * ampV * bendEnvV;
@@ -1558,7 +1566,7 @@ function createFishDepthMaterial(
         /* glsl */ `#include <begin_vertex>
         float htV = clamp((uHalfLen - transformed.z) / max(uHalfLen * 2.0, 0.001), 0.0, 1.0);
         float ampV = uSwimAmp * aSwimAmp;
-        float bendEnvV = pow(htV, 1.65);
+        float bendEnvV = htV * htV;
         float waveArgV = aPhase - htV * uWaveNum;
         transformed.x += sin(waveArgV) * ampV * bendEnvV - sin(aPhase) * ampV * 0.075 * (1.0 - htV) + aTurnBend * uTurnAmp * htV * htV;`,
       );
@@ -1581,6 +1589,7 @@ export interface FishGeometryAndTextures {
 }
 
 export interface SardineGeometriesAndTextures {
+  swarmGeometry: THREE.BufferGeometry;
   lowGeometry: THREE.BufferGeometry;
   highGeometry: THREE.BufferGeometry;
   halfLen: number;
@@ -1588,18 +1597,20 @@ export interface SardineGeometriesAndTextures {
   disposeTextures: () => void;
 }
 
-function buildSardineMesh(ultraLight: boolean): {
+function buildSardineMesh(detail: FishDetail): {
   geometry: THREE.BufferGeometry;
   halfLen: number;
 } {
   const eyeT = 0.088;
   const eyeYOffsetFrac = 0.14;
+  const isSwarm = detail === 'swarm';
+  const isLow = detail === 'low';
 
   return buildFishGeometry({
-    // Sleeker kamasu-leaning pelagic silhouette — High (~380 tris) or Low (~148 tris)
+    // Sleeker kamasu-leaning pelagic silhouette — High (~380t), Low (~148t), Swarm (~52t)
     length: 3.45,
-    lengthSegs: ultraLight ? 9 : 14,
-    radialSegs: ultraLight ? 6 : 10,
+    lengthSegs: isSwarm ? 5 : isLow ? 9 : 14,
+    radialSegs: isSwarm ? 4 : isLow ? 6 : 10,
     heightAt: (t) => smoothProfile(t, 0.012, 0.34, 0.195, 0.036, 0.74, 1.52),
     widthAt: (t) => smoothProfile(t, 0.01, 0.31, 0.088, 0.018, 0.76, 1.44),
     spineYAt: (t) => Math.sin(t * Math.PI) * 0.012 - t * 0.005,
@@ -1623,7 +1634,8 @@ function buildSardineMesh(ultraLight: boolean): {
     eyeRadius: 0.048,
     includeEyeDomes: false,
     thinFins: true,
-    finSegScale: ultraLight ? 0.3 : 0.45,
+    finSegScale: isSwarm ? 0.25 : isLow ? 0.3 : 0.45,
+    skipMinorFins: isSwarm,
   });
 }
 
@@ -1631,14 +1643,16 @@ export function createSardineGeometriesAndTextures(): SardineGeometriesAndTextur
   const eyeT = 0.088;
   const eyeYOffsetFrac = 0.14;
 
-  const high = buildSardineMesh(false);
-  const low = buildSardineMesh(true);
+  const high = buildSardineMesh('high');
+  const low = buildSardineMesh('low');
+  const swarm = buildSardineMesh('swarm');
 
   const eyeU = 0.02 + eyeT * 0.8;
   const eyeV = 0.5 + eyeYOffsetFrac * 0.48;
   const textures = createSardineTextures(eyeU, eyeV);
 
   return {
+    swarmGeometry: swarm.geometry,
     lowGeometry: low.geometry,
     highGeometry: high.geometry,
     halfLen: high.halfLen,
@@ -1658,7 +1672,7 @@ export function createSardineGeometryAndTextures(
   const eyeT = 0.088;
   const eyeYOffsetFrac = 0.14;
 
-  const { geometry, halfLen } = buildSardineMesh(ultraLight);
+  const { geometry, halfLen } = buildSardineMesh(ultraLight ? 'low' : 'high');
 
   const eyeU = 0.02 + eyeT * 0.8;
   const eyeV = 0.5 + eyeYOffsetFrac * 0.48;
@@ -1727,9 +1741,137 @@ export function createKampachiGeometryAndTextures(): FishGeometryAndTextures {
   };
 }
 
+function createFastSardineMaterial(
+  map: THREE.CanvasTexture,
+  uniforms: FishSwimUniforms,
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: map },
+      uTime: uniforms.uTime,
+      uSwimAmp: uniforms.uSwimAmp,
+      uTurnAmp: uniforms.uTurnAmp,
+      uWaveNum: uniforms.uWaveNum,
+      uHalfLen: uniforms.uHalfLen,
+      uSunIntensity: uniforms.uSunIntensity,
+      uClarity: uniforms.uClarity,
+      uFogDensity: uniforms.uFogDensity,
+      uBlueTint: uniforms.uBlueTint,
+    },
+    vertexShader: /* glsl */ `
+      attribute float aPhase;
+      attribute float aSwimAmp;
+      attribute float aTurnBend;
+      uniform float uSwimAmp;
+      uniform float uTurnAmp;
+      uniform float uWaveNum;
+      uniform float uHalfLen;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNorm;
+
+      void main() {
+        vUv = uv;
+        float lenTotal = max(uHalfLen * 2.0, 0.001);
+        float ht = clamp((uHalfLen - position.z) / lenTotal, 0.0, 1.0);
+        float amp = uSwimAmp * aSwimAmp;
+        float bendEnv = ht * ht;
+        float dBendDt = 2.0 * ht;
+        float waveArg = aPhase - ht * uWaveNum;
+
+        float dWaveDt = amp * (dBendDt * sin(waveArg) - bendEnv * uWaveNum * cos(waveArg));
+        float dTurnDt = aTurnBend * uTurnAmp * 2.0 * ht;
+        float dxdz = -(dWaveDt + dTurnDt) / lenTotal;
+        float invHyp = inversesqrt(1.0 + dxdz * dxdz);
+        float cYaw = invHyp;
+        float sYaw = dxdz * invHyp;
+        vec3 n = vec3(
+          normal.x * cYaw - normal.z * sYaw,
+          normal.y,
+          normal.x * sYaw + normal.z * cYaw
+        );
+
+        vec3 p = position;
+        p.x += sin(waveArg) * amp * bendEnv - sin(aPhase) * amp * 0.075 * (1.0 - ht) + aTurnBend * uTurnAmp * ht * ht;
+
+        vec4 wp = vec4(p, 1.0);
+        #ifdef USE_INSTANCING
+          wp = instanceMatrix * wp;
+          n = mat3(instanceMatrix) * n;
+        #endif
+        wp = modelMatrix * wp;
+        vWorldPos = wp.xyz;
+        vWorldNorm = normalize(mat3(modelMatrix) * n);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${UNDERWATER_OPTICS_GLSL}
+      uniform sampler2D uMap;
+      uniform float uTime;
+      uniform float uSunIntensity;
+      uniform float uClarity;
+      uniform float uFogDensity;
+      uniform float uBlueTint;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNorm;
+
+      void main() {
+        float tintAmt = clamp(uBlueTint, 0.0, 1.0);
+        vec3 albedo = texture2D(uMap, vUv).rgb;
+        vec3 N = normalize(vWorldNorm);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 sunDir = normalize(vec3(0.22, 0.92, 0.30));
+
+        // Analytical hemisphere + sun diffuse + Blinn-Phong silver flank glints (1 texture fetch!)
+        float ndl = max(dot(N, sunDir), 0.0);
+        vec3 H = normalize(sunDir + V);
+        float spec = pow(max(dot(N, H), 0.0), 22.0);
+        float hemiMix = N.y * 0.5 + 0.5;
+        vec3 hemi = mix(
+          mix(vec3(0.10, 0.14, 0.18), vec3(0.03, 0.13, 0.22), tintAmt),
+          mix(vec3(0.76, 0.80, 0.84), vec3(0.46, 0.78, 0.90), tintAmt),
+          hemiMix
+        );
+        vec3 sunCol = mix(vec3(1.0, 0.98, 0.95), vec3(0.82, 0.96, 1.0), tintAmt);
+        vec3 col = albedo * (hemi * (0.48 + 0.22 * uSunIntensity) + sunCol * ndl * 0.72 * uSunIntensity);
+        col += mix(vec3(0.95, 0.98, 1.0), vec3(0.72, 0.94, 1.0), tintAmt) * spec * 0.72 * uSunIntensity;
+
+        // Grazing Fresnel rim glint for crisp pelagic silhouettes
+        float ndv = max(dot(N, V), 0.0);
+        float rim = (1.0 - ndv);
+        rim = rim * rim * rim;
+        vec3 rimTint = mix(vec3(0.84, 0.90, 0.94), vec3(0.32, 0.76, 0.90), tintAmt);
+        col += rimTint * rim * (0.12 + 0.08 * hemiMix) * uSunIntensity;
+
+        vec3 whiteBalance = mix(vec3(1.26, 1.06, 0.82), vec3(1.0, 1.0, 1.0), tintAmt);
+        col *= whiteBalance;
+
+        col = applyUnderwaterScattering(
+          col,
+          vWorldPos,
+          cameraPosition,
+          uFogDensity,
+          uSunIntensity,
+          uClarity,
+          tintAmt
+        );
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+}
+
 export function createSardineAsset(): SardineAssetBundle {
-  const { lowGeometry, highGeometry, halfLen, textures, disposeTextures } =
-    createSardineGeometriesAndTextures();
+  const {
+    swarmGeometry,
+    lowGeometry,
+    highGeometry,
+    halfLen,
+    textures,
+    disposeTextures,
+  } = createSardineGeometriesAndTextures();
 
   const uniforms: FishSwimUniforms = {
     uTime: { value: 0 },
@@ -1754,20 +1896,25 @@ export function createSardineAsset(): SardineAssetBundle {
     roughness: 1.0,
     envMapIntensity: 1.12,
   });
-  attachSwimShaderToMaterial(material, uniforms, 'sardine-std-v5');
-  const depthMaterial = createFishDepthMaterial(uniforms, 'sardine-depth-v4');
+  attachSwimShaderToMaterial(material, uniforms, 'sardine-std-v6');
+  const fastMaterial = createFastSardineMaterial(textures.map, uniforms);
+  const depthMaterial = createFishDepthMaterial(uniforms, 'sardine-depth-v5');
 
   return {
     geometry: highGeometry,
+    swarmGeometry,
     lowGeometry,
     highGeometry,
     material,
+    fastMaterial,
     depthMaterial,
     uniforms,
     dispose: () => {
+      swarmGeometry.dispose();
       lowGeometry.dispose();
       highGeometry.dispose();
       material.dispose();
+      fastMaterial.dispose();
       depthMaterial.dispose();
       disposeTextures();
     },

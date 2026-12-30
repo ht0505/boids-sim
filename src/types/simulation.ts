@@ -2,7 +2,9 @@ export type GraphicsPresetId = 'mobile' | 'standard' | 'ultra' | 'custom';
 
 export type GodRayQuality = 'off' | 'low' | 'medium' | 'high';
 
-export type FishDetail = 'low' | 'high';
+export type FishDetail = 'swarm' | 'low' | 'high';
+
+export type FishShading = 'pbr' | 'fast';
 
 export type BehaviorPresetId = 'baitBall' | 'calmSchool' | 'panic' | 'custom';
 
@@ -35,6 +37,7 @@ export interface GraphicsSettings {
   godRays: GodRayQuality;
   bloom: boolean;
   fishDetail: FishDetail;
+  fishShading: FishShading;
   antialias: boolean;
 }
 

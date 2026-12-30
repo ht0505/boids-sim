@@ -384,86 +384,92 @@ export function createWebGPUBoidsCompute(
             name: 'ci',
           },
           ({ ci }) => {
-            const ii = int(ci);
-            const ox = ii.modInt(3).sub(1);
-            const oy = ii.div(3).modInt(3).sub(1);
-            const oz = ii.div(9).sub(1);
+            If(neiCnt.lessThan(18.0), () => {
+              const ii = int(ci);
+              const ox = ii.modInt(3).sub(1);
+              const oy = ii.div(3).modInt(3).sub(1);
+              const oz = ii.div(9).sub(1);
 
-            const nx = gx.add(ox);
-            const ny = gy.add(oy);
-            const nz = gz.add(oz);
+              const nx = gx.add(ox);
+              const ny = gy.add(oy);
+              const nz = gz.add(oz);
 
-            If(
-              nx
-                .greaterThanEqual(0)
-                .and(nx.lessThan(GRID_X))
-                .and(ny.greaterThanEqual(0))
-                .and(ny.lessThan(GRID_Y))
-                .and(nz.greaterThanEqual(0))
-                .and(nz.lessThan(GRID_Z)),
-              () => {
-                const cid = uint(
-                  nx.add(nz.mul(GRID_X)).add(ny.mul(GRID_X * GRID_Z)),
-                );
-                const cellCnt = uint(0).toVar();
-                atomicLoad(cellCount.element(cid), cellCnt);
-                const cnt = min(cellCnt, uint(4));
-
-                If(cnt.greaterThan(uint(0)), () => {
-                  const baseSlot = cid.mul(uint(CELL_CAP));
-                  namedLoop(
-                    {
-                      start: int(0),
-                      end: int(cnt),
-                      type: 'int',
-                      condition: '<',
-                      name: 'si',
-                    },
-                    ({ si }) => {
-                      const neighborIdx = cellIndices.element(
-                        baseSlot.add(uint(si)),
-                      );
-                      If(neighborIdx.notEqual(uint(instanceIndex)), () => {
-                        const nBase = neighborIdx.mul(uint(BOID_STRIDE));
-                        const otherP = srcNode.element(nBase).xyz;
-                        const otherV = srcNode.element(nBase.add(uint(1))).xyz;
-                        const diff = p.sub(otherP);
-                        const dSq = dot(diff, diff);
-
-                        If(
-                          dSq
-                            .greaterThan(0.0001)
-                            .and(dSq.lessThan(worldVisionSq)),
-                          () => {
-                            const dist = sqrt(dSq);
-                            const invDist = float(1.0).div(dist);
-
-                            If(dSq.lessThan(sepRadiusSq), () => {
-                              const falloff = invDist.mul(
-                                float(1.0).sub(dist.div(sepRadius)),
-                              );
-                              sepSum.addAssign(
-                                diff
-                                  .mul(invDist)
-                                  .mul(invDist.add(falloff.mul(1.4))),
-                              );
-                              sepCnt.addAssign(1.0);
-                            });
-
-                            const toDot = dot(diff, fwd).negate().mul(invDist);
-                            If(toDot.greaterThan(-0.55), () => {
-                              aliSum.addAssign(otherV);
-                              cohSum.addAssign(otherP);
-                              neiCnt.addAssign(1.0);
-                            });
-                          },
-                        );
-                      });
-                    },
+              If(
+                nx
+                  .greaterThanEqual(0)
+                  .and(nx.lessThan(GRID_X))
+                  .and(ny.greaterThanEqual(0))
+                  .and(ny.lessThan(GRID_Y))
+                  .and(nz.greaterThanEqual(0))
+                  .and(nz.lessThan(GRID_Z)),
+                () => {
+                  const cid = uint(
+                    nx.add(nz.mul(GRID_X)).add(ny.mul(GRID_X * GRID_Z)),
                   );
-                });
-              },
-            );
+                  const cellCnt = uint(0).toVar();
+                  atomicLoad(cellCount.element(cid), cellCnt);
+                  const cnt = min(cellCnt, uint(4));
+
+                  If(cnt.greaterThan(uint(0)), () => {
+                    const baseSlot = cid.mul(uint(CELL_CAP));
+                    namedLoop(
+                      {
+                        start: int(0),
+                        end: int(cnt),
+                        type: 'int',
+                        condition: '<',
+                        name: 'si',
+                      },
+                      ({ si }) => {
+                        const neighborIdx = cellIndices.element(
+                          baseSlot.add(uint(si)),
+                        );
+                        If(neighborIdx.notEqual(uint(instanceIndex)), () => {
+                          const nBase = neighborIdx.mul(uint(BOID_STRIDE));
+                          const otherP = srcNode.element(nBase).xyz;
+                          const otherV = srcNode
+                            .element(nBase.add(uint(1)))
+                            .xyz;
+                          const diff = p.sub(otherP);
+                          const dSq = dot(diff, diff);
+
+                          If(
+                            dSq
+                              .greaterThan(0.0001)
+                              .and(dSq.lessThan(worldVisionSq)),
+                            () => {
+                              const dist = sqrt(dSq);
+                              const invDist = float(1.0).div(dist);
+
+                              If(dSq.lessThan(sepRadiusSq), () => {
+                                const falloff = invDist.mul(
+                                  float(1.0).sub(dist.div(sepRadius)),
+                                );
+                                sepSum.addAssign(
+                                  diff
+                                    .mul(invDist)
+                                    .mul(invDist.add(falloff.mul(1.4))),
+                                );
+                                sepCnt.addAssign(1.0);
+                              });
+
+                              const toDot = dot(diff, fwd)
+                                .negate()
+                                .mul(invDist);
+                              If(toDot.greaterThan(-0.55), () => {
+                                aliSum.addAssign(otherV);
+                                cohSum.addAssign(otherP);
+                                neiCnt.addAssign(1.0);
+                              });
+                            },
+                          );
+                        });
+                      },
+                    );
+                  });
+                },
+              );
+            });
           },
         );
 

@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import {
+  MeshBasicNodeMaterial,
   MeshPhysicalNodeMaterial,
   MeshStandardNodeMaterial,
 } from 'three/webgpu';
 import {
   Fn,
   If,
-  atan,
   attribute,
   cameraPosition,
   clamp,
@@ -15,6 +15,7 @@ import {
   dot,
   float,
   instanceIndex,
+  inversesqrt,
   max,
   mix,
   normalize,
@@ -25,7 +26,9 @@ import {
   pow,
   sin,
   smoothstep,
+  texture,
   uint,
+  uv,
   vec3,
   vec4,
 } from 'three/tsl';
@@ -34,21 +37,19 @@ import {
   createKampachiGeometryAndTextures,
   createSardineGeometriesAndTextures,
 } from '../fishGeometry';
-import type { FishDetail } from '../../types/simulation';
+import type { FishDetail, FishShading } from '../../types/simulation';
 import { BOID_STRIDE, type WebGPUBoidsCompute } from './boidsCompute';
 import type { WebGPUOpticsUniforms } from './environmentWebGPU';
 
-export interface WebGPUFishBundle {
-  mesh: THREE.Mesh;
-  dispose: () => void;
-}
-
 export interface WebGPUSardineBundle {
+  swarmMesh: THREE.Mesh;
   lowMesh: THREE.Mesh;
   highMesh: THREE.Mesh;
+  swarmGeometry: THREE.InstancedBufferGeometry;
   lowGeometry: THREE.InstancedBufferGeometry;
   highGeometry: THREE.InstancedBufferGeometry;
   setDetail: (detail: FishDetail) => void;
+  setShading: (shading: FishShading, receiveShadow: boolean) => void;
   setActiveCount: (count: number) => void;
   setReceiveShadow: (enabled: boolean) => void;
   dispose: () => void;
@@ -81,7 +82,9 @@ function buildCausticsAndRimNode(optics: WebGPUOpticsUniforms) {
     .mul(0.22)
     .mul(optics.uSunIntensity);
 
-  const rim = pow(float(1.0).sub(max(dot(fishN, fishV), 0.0)), 3.4);
+  const ndv = max(dot(fishN, fishV), 0.0);
+  const r = float(1.0).sub(ndv);
+  const rim = r.mul(r).mul(r);
   const rimTint = mix(vec3(0.84, 0.9, 0.94), vec3(0.32, 0.76, 0.9), tintAmt);
   const rimGlow = rimTint
     .mul(rim)
@@ -93,10 +96,6 @@ function buildCausticsAndRimNode(optics: WebGPUOpticsUniforms) {
     .mul(mix(float(0.48), float(1.0), optics.uBloomMode));
 }
 
-/**
- * 100,000-capable WebGPU sardine InstancedBufferGeometry driven directly by GPU storage buffers.
- * Zero CPU matrix updates or per-frame uploads!
- */
 function toInstancedGeometry(
   baseGeo: THREE.BufferGeometry,
   initialCount: number,
@@ -111,26 +110,26 @@ function toInstancedGeometry(
   return instancedGeo;
 }
 
+/**
+ * 100,000-capable WebGPU sardine bundle driven directly by GPU ping-pong storage buffers.
+ * Supports 3 mesh tiers (Swarm 52t / Low 148t / High 380t) and 2 shading tiers (PBR / Fast).
+ */
 export function createWebGPUSardineMesh(
   computeState: WebGPUBoidsCompute,
   optics: WebGPUOpticsUniforms,
 ): WebGPUSardineBundle {
-  const { lowGeometry, highGeometry, halfLen, textures, disposeTextures } =
-    createSardineGeometriesAndTextures();
+  const {
+    swarmGeometry,
+    lowGeometry,
+    highGeometry,
+    halfLen,
+    textures,
+    disposeTextures,
+  } = createSardineGeometriesAndTextures();
 
+  const swarmGeo = toInstancedGeometry(swarmGeometry, computeState.activeCount);
   const lowGeo = toInstancedGeometry(lowGeometry, computeState.activeCount);
   const highGeo = toInstancedGeometry(highGeometry, computeState.activeCount);
-
-  const material = new MeshStandardNodeMaterial();
-  material.map = textures.map;
-  material.roughnessMap = textures.roughnessMap;
-  material.metalnessMap = textures.metalnessMap;
-  material.normalMap = textures.normalMap;
-  material.normalScale = new THREE.Vector2(0.28, 0.28);
-  material.metalness = 1.0;
-  material.roughness = 1.0;
-  material.envMapIntensity = 1.12;
-  material.fog = true;
 
   const uSwimAmp = float(0.34);
   const uTurnAmp = float(0.54);
@@ -138,15 +137,14 @@ export function createWebGPUSardineMesh(
   const uHalfLen = float(halfLen);
   const lenTotal = float(Math.max(halfLen * 2, 0.001));
 
-  // Transform vertex AND rotate normal entirely on GPU using precomputed ping-pong quaternion
-  material.positionNode = Fn(() => {
+  // Shared optimized GPU vertex node: quadratic swim envelope + inversesqrt normal rotation
+  // + precomputed ping-pong quaternion (skips velocity buffer +1 and redundant normalize).
+  const swimPositionNode = Fn(() => {
     const base = uint(instanceIndex).mul(uint(BOID_STRIDE));
     const posScale = vec4(0, 0, 0, 1).toVar();
     const instQuat = vec4(0, 0, 0, 1).toVar();
     const st = vec4(0, 1, 0, 1).toVar();
 
-    // Uniform coherent branch across all threads reads only the active ping-pong buffer
-    // and skips velocity (+1) completely.
     If(computeState.uReadB.equal(1), () => {
       posScale.assign(computeState.boidNodeB.element(base));
       instQuat.assign(computeState.boidNodeB.element(base.add(uint(2))));
@@ -165,8 +163,8 @@ export function createWebGPUSardineMesh(
 
     const ht = clamp(uHalfLen.sub(positionLocal.z).div(lenTotal), 0.0, 1.0);
     const amp = uSwimAmp.mul(aSwimAmp);
-    const bendEnv = pow(ht, 1.65);
-    const dBendDt = float(1.65).mul(pow(max(ht, 0.0001), 0.65));
+    const bendEnv = ht.mul(ht);
+    const dBendDt = ht.mul(2.0);
     const waveArg = aPhase.sub(ht.mul(uWaveNum));
 
     const swimOff = sin(waveArg).mul(amp).mul(bendEnv);
@@ -182,23 +180,21 @@ export function createWebGPUSardineMesh(
       positionLocal.z,
     ).mul(instScale);
 
-    // Analytical slope rotates local normal before quaternion orientation
+    // Exact trig identity replaces atan + cos + sin with inversesqrt
     const dWaveDt = amp.mul(
       dBendDt.mul(sin(waveArg)).sub(bendEnv.mul(uWaveNum).mul(cos(waveArg))),
     );
     const dTurnDt = aTurnBend.mul(uTurnAmp).mul(2.0).mul(ht);
-    const yawAngle = atan(dWaveDt.add(dTurnDt).negate().div(lenTotal));
-    const cYaw = cos(yawAngle);
-    const sYaw = sin(yawAngle);
-    const bentNormal = normalize(
-      vec3(
-        normalLocal.x.mul(cYaw).sub(normalLocal.z.mul(sYaw)),
-        normalLocal.y,
-        normalLocal.x.mul(sYaw).add(normalLocal.z.mul(cYaw)),
-      ),
+    const dxdz = dWaveDt.add(dTurnDt).negate().div(lenTotal);
+    const invHyp = inversesqrt(float(1.0).add(dxdz.mul(dxdz)));
+    const cYaw = invHyp;
+    const sYaw = dxdz.mul(invHyp);
+    const bentNormal = vec3(
+      normalLocal.x.mul(cYaw).sub(normalLocal.z.mul(sYaw)),
+      normalLocal.y,
+      normalLocal.x.mul(sYaw).add(normalLocal.z.mul(cYaw)),
     );
 
-    // Fast branchless unit-quaternion rotation (replaces normalize + 2x cross + sin/cos per vertex)
     const qv = instQuat.xyz;
     const qw = instQuat.w;
     const tPos = cross(qv, localPos).mul(2.0);
@@ -206,44 +202,140 @@ export function createWebGPUSardineMesh(
 
     const tNorm = cross(qv, bentNormal).mul(2.0);
     const rotNorm = bentNormal.add(tNorm.mul(qw)).add(cross(qv, tNorm));
-    normalLocal.assign(normalize(rotNorm));
+    normalLocal.assign(rotNorm);
 
     return instPos.add(rotPos);
   })();
 
-  material.emissiveNode = buildCausticsAndRimNode(optics);
+  // PBR shading material (4 textures + PMREM IBL + shadows)
+  const pbrMaterial = new MeshStandardNodeMaterial();
+  pbrMaterial.map = textures.map;
+  pbrMaterial.roughnessMap = textures.roughnessMap;
+  pbrMaterial.metalnessMap = textures.metalnessMap;
+  pbrMaterial.normalMap = textures.normalMap;
+  pbrMaterial.normalScale = new THREE.Vector2(0.28, 0.28);
+  pbrMaterial.metalness = 1.0;
+  pbrMaterial.roughness = 1.0;
+  pbrMaterial.envMapIntensity = 1.12;
+  pbrMaterial.fog = true;
+  pbrMaterial.positionNode = swimPositionNode;
+  pbrMaterial.emissiveNode = buildCausticsAndRimNode(optics);
 
-  const lowMesh = new THREE.Mesh(lowGeo, material);
+  // Fast analytical metallic shading material (1 texture only, zero normalMap/IBL/shadow lookup!)
+  const fastMaterial = new MeshBasicNodeMaterial();
+  fastMaterial.fog = true;
+  fastMaterial.positionNode = swimPositionNode;
+  {
+    const tintAmt = clamp(optics.uBlueTint, 0.0, 1.0);
+    const bm = clamp(optics.uBloomMode, 0.0, 1.0);
+    const albedo = texture(textures.map, uv()).rgb;
+    const N = normalize(normalWorld);
+    const V = normalize(cameraPosition.sub(positionWorld));
+    const sunDir = normalize(vec3(0.22, 0.92, 0.3));
+
+    const ndl = max(dot(N, sunDir), 0.0);
+    const H = normalize(sunDir.add(V));
+    const spec = pow(max(dot(N, H), 0.0), 22.0);
+    const hemiMix = N.y.mul(0.5).add(0.5);
+
+    const hemiDark = mix(
+      mix(vec3(0.012, 0.022, 0.032), vec3(0.004, 0.02, 0.042), tintAmt),
+      mix(vec3(0.1, 0.14, 0.18), vec3(0.03, 0.13, 0.22), tintAmt),
+      bm,
+    );
+    const hemiLight = mix(
+      mix(vec3(0.52, 0.58, 0.64), vec3(0.18, 0.54, 0.72), tintAmt),
+      mix(vec3(0.76, 0.8, 0.84), vec3(0.46, 0.78, 0.9), tintAmt),
+      bm,
+    );
+    const hemi = mix(hemiDark, hemiLight, hemiMix);
+    const sunCol = mix(
+      vec3(1.0, 0.98, 0.95),
+      vec3(0.82, 0.96, 1.0),
+      tintAmt,
+    );
+
+    const lit = albedo
+      .mul(
+        hemi
+          .mul(float(0.48).add(optics.uSunIntensity.mul(0.22)))
+          .add(sunCol.mul(ndl).mul(0.72).mul(optics.uSunIntensity)),
+      )
+      .add(
+        mix(vec3(0.95, 0.98, 1.0), vec3(0.72, 0.94, 1.0), tintAmt)
+          .mul(spec)
+          .mul(mix(float(0.52), float(0.72), bm))
+          .mul(optics.uSunIntensity),
+      );
+
+    const ndv = max(dot(N, V), 0.0);
+    const r = float(1.0).sub(ndv);
+    const rim = r.mul(r).mul(r);
+    const rimTint = mix(vec3(0.84, 0.9, 0.94), vec3(0.32, 0.76, 0.9), tintAmt);
+    const rimCol = rimTint
+      .mul(rim)
+      .mul(float(0.12).add(hemiMix.mul(0.08)))
+      .mul(optics.uSunIntensity)
+      .mul(mix(float(0.55), float(1.0), bm));
+
+    fastMaterial.colorNode = lit.add(rimCol);
+  }
+
+  const swarmMesh = new THREE.Mesh(swarmGeo, pbrMaterial);
+  swarmMesh.frustumCulled = false;
+  swarmMesh.castShadow = false;
+  swarmMesh.receiveShadow = false;
+
+  const lowMesh = new THREE.Mesh(lowGeo, pbrMaterial);
   lowMesh.frustumCulled = false;
   lowMesh.castShadow = false;
   lowMesh.receiveShadow = false;
 
-  const highMesh = new THREE.Mesh(highGeo, material);
+  const highMesh = new THREE.Mesh(highGeo, pbrMaterial);
   highMesh.frustumCulled = false;
   highMesh.castShadow = false;
   highMesh.receiveShadow = false;
 
+  const allMeshes: THREE.Mesh[] = [swarmMesh, lowMesh, highMesh];
+
   return {
+    swarmMesh,
     lowMesh,
     highMesh,
+    swarmGeometry: swarmGeo,
     lowGeometry: lowGeo,
     highGeometry: highGeo,
     setDetail: (detail: FishDetail) => {
+      swarmMesh.visible = detail === 'swarm';
       lowMesh.visible = detail === 'low';
       highMesh.visible = detail === 'high';
     },
+    setShading: (shading: FishShading, receiveShadow: boolean) => {
+      const mat = shading === 'fast' ? fastMaterial : pbrMaterial;
+      const allowShadow = shading === 'pbr' && receiveShadow;
+      for (const m of allMeshes) {
+        if (m.material !== mat) {
+          m.material = mat;
+        }
+        m.receiveShadow = allowShadow;
+      }
+    },
     setActiveCount: (count: number) => {
+      swarmGeo.instanceCount = count;
       lowGeo.instanceCount = count;
       highGeo.instanceCount = count;
     },
     setReceiveShadow: (enabled: boolean) => {
-      lowMesh.receiveShadow = enabled;
-      highMesh.receiveShadow = enabled;
+      for (const m of allMeshes) {
+        m.receiveShadow = enabled;
+      }
     },
     dispose: () => {
+      swarmGeo.dispose();
       lowGeo.dispose();
       highGeo.dispose();
-      material.dispose();
+      pbrMaterial.dispose();
+      fastMaterial.dispose();
       disposeTextures();
     },
   };
@@ -304,29 +396,32 @@ export function createWebGPUKampachiMesh(
   material.positionNode = Fn(() => {
     const ht = clamp(uHalfLen.sub(positionLocal.z).div(lenTotal), 0.0, 1.0);
     const amp = uSwimAmp.mul(aSwimAmp);
-    const bendEnv = pow(ht, 1.65);
-    const dBendDt = float(1.65).mul(pow(max(ht, 0.0001), 0.65));
+    const bendEnv = ht.mul(ht);
+    const dBendDt = ht.mul(2.0);
     const waveArg = aPhase.sub(ht.mul(uWaveNum));
 
     const dWaveDt = amp.mul(
       dBendDt.mul(sin(waveArg)).sub(bendEnv.mul(uWaveNum).mul(cos(waveArg))),
     );
     const dTurnDt = aTurnBend.mul(uTurnAmp).mul(2.0).mul(ht);
-    const yawAngle = atan(dWaveDt.add(dTurnDt).negate().div(lenTotal));
-    const cYaw = cos(yawAngle);
-    const sYaw = sin(yawAngle);
+    const dxdz = dWaveDt.add(dTurnDt).negate().div(lenTotal);
+    const invHyp = inversesqrt(float(1.0).add(dxdz.mul(dxdz)));
+    const cYaw = invHyp;
+    const sYaw = dxdz.mul(invHyp);
     normalLocal.assign(
-      normalize(
-        vec3(
-          normalLocal.x.mul(cYaw).sub(normalLocal.z.mul(sYaw)),
-          normalLocal.y,
-          normalLocal.x.mul(sYaw).add(normalLocal.z.mul(cYaw)),
-        ),
+      vec3(
+        normalLocal.x.mul(cYaw).sub(normalLocal.z.mul(sYaw)),
+        normalLocal.y,
+        normalLocal.x.mul(sYaw).add(normalLocal.z.mul(cYaw)),
       ),
     );
 
     const swimOff = sin(waveArg).mul(amp).mul(bendEnv);
-    const headOff = sin(aPhase).negate().mul(amp).mul(0.075).mul(float(1.0).sub(ht));
+    const headOff = sin(aPhase)
+      .negate()
+      .mul(amp)
+      .mul(0.075)
+      .mul(float(1.0).sub(ht));
     const turnOff = aTurnBend.mul(uTurnAmp).mul(ht).mul(ht);
     return vec3(
       positionLocal.x.add(swimOff).add(headOff).add(turnOff),

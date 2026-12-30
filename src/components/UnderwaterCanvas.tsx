@@ -187,20 +187,32 @@ export function UnderwaterCanvas({
     sardineAsset.lowGeometry.setAttribute('aPhase', sardinePhaseAttr);
     sardineAsset.lowGeometry.setAttribute('aSwimAmp', sardineAmpAttr);
     sardineAsset.lowGeometry.setAttribute('aTurnBend', sardineBendAttr);
+    sardineAsset.swarmGeometry.setAttribute('aPhase', sardinePhaseAttr);
+    sardineAsset.swarmGeometry.setAttribute('aSwimAmp', sardineAmpAttr);
+    sardineAsset.swarmGeometry.setAttribute('aTurnBend', sardineBendAttr);
+
+    const pickSardineGeo = (detail: GraphicsSettings['fishDetail']) =>
+      detail === 'swarm'
+        ? sardineAsset.swarmGeometry
+        : detail === 'low'
+          ? sardineAsset.lowGeometry
+          : sardineAsset.highGeometry;
 
     let lastFishDetail = graphicsRef.current.fishDetail;
+    let lastFishShading = graphicsRef.current.fishShading;
     const sardineMesh = new THREE.InstancedMesh(
-      lastFishDetail === 'low'
-        ? sardineAsset.lowGeometry
-        : sardineAsset.highGeometry,
-      sardineAsset.material,
+      pickSardineGeo(lastFishDetail),
+      lastFishShading === 'fast'
+        ? sardineAsset.fastMaterial
+        : sardineAsset.material,
       MAX_BOIDS,
     );
     sardineMesh.customDepthMaterial = sardineAsset.depthMaterial;
     sardineMesh.frustumCulled = false;
     // Skip expensive sardine depth-pass shadows; hero Kampachi still casts shadows onto the school
     sardineMesh.castShadow = false;
-    sardineMesh.receiveShadow = graphicsRef.current.shadows;
+    sardineMesh.receiveShadow =
+      lastFishShading === 'pbr' && graphicsRef.current.shadows;
     sardineMesh.count = engine.boidCount;
     sardineMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(sardineMesh);
@@ -338,14 +350,22 @@ export function UnderwaterCanvas({
 
       if (curGraphics.fishDetail !== lastFishDetail) {
         lastFishDetail = curGraphics.fishDetail;
-        sardineMesh.geometry =
-          lastFishDetail === 'low'
-            ? sardineAsset.lowGeometry
-            : sardineAsset.highGeometry;
+        sardineMesh.geometry = pickSardineGeo(lastFishDetail);
+      }
+
+      if (curGraphics.fishShading !== lastFishShading) {
+        lastFishShading = curGraphics.fishShading;
+        sardineMesh.material =
+          lastFishShading === 'fast'
+            ? sardineAsset.fastMaterial
+            : sardineAsset.material;
+        sardineMesh.receiveShadow =
+          lastFishShading === 'pbr' && curGraphics.shadows;
       }
 
       if (predatorMesh.castShadow !== curGraphics.shadows) {
-        sardineMesh.receiveShadow = curGraphics.shadows;
+        sardineMesh.receiveShadow =
+          curGraphics.fishShading === 'pbr' && curGraphics.shadows;
         predatorMesh.castShadow = curGraphics.shadows;
         predatorMesh.receiveShadow = curGraphics.shadows;
       }
