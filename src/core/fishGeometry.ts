@@ -1589,32 +1589,32 @@ export function createKampachiAsset(): FishAssetBundle {
   const eyeYOffsetFrac = 0.14;
 
   const { geometry, halfLen } = buildFishGeometry({
-    // Muscular greater amberjack (Seriola dumerili) with seamless C0-continuous profile
-    length: 9.2,
+    // Muscular greater amberjack (Seriola dumerili) scaled to realistic half-size proportion
+    length: 4.6,
     lengthSegs: 40,
     radialSegs: 28,
-    heightAt: (t) => smoothProfile(t, 0.14, 0.36, 1.56, 0.24, 0.88, 1.4),
-    widthAt: (t) => smoothProfile(t, 0.09, 0.32, 0.8, 0.14, 0.88, 1.34),
-    spineYAt: (t) => Math.sin(t * Math.PI) * 0.14 - t * 0.05,
-    tailLength: 2.55,
-    tailHalfSpan: 2.18,
+    heightAt: (t) => smoothProfile(t, 0.07, 0.36, 0.78, 0.12, 0.88, 1.4),
+    widthAt: (t) => smoothProfile(t, 0.045, 0.32, 0.4, 0.07, 0.88, 1.34),
+    spineYAt: (t) => Math.sin(t * Math.PI) * 0.07 - t * 0.025,
+    tailLength: 1.275,
+    tailHalfSpan: 1.09,
     tailForkDepth: 0.68,
     dorsalStart: 0.28,
     dorsalEnd: 0.44,
-    dorsalHeight: 0.86,
-    secondDorsal: { start: 0.46, end: 0.84, height: 0.72 },
+    dorsalHeight: 0.43,
+    secondDorsal: { start: 0.46, end: 0.84, height: 0.36 },
     analStart: 0.57,
     analEnd: 0.84,
-    analHeight: 0.62,
+    analHeight: 0.31,
     pectoralPos: 0.23,
-    pectoralLength: 2.05,
-    pectoralSpan: 1.28,
+    pectoralLength: 1.025,
+    pectoralSpan: 0.64,
     pelvicPos: 0.32,
-    pelvicLength: 1.02,
-    pelvicHeight: 0.66,
+    pelvicLength: 0.51,
+    pelvicHeight: 0.33,
     eyeT,
     eyeYOffsetFrac,
-    eyeRadius: 0.21,
+    eyeRadius: 0.105,
   });
 
   const eyeU = 0.02 + eyeT * 0.8;
@@ -1623,8 +1623,8 @@ export function createKampachiAsset(): FishAssetBundle {
 
   const uniforms: FishSwimUniforms = {
     uTime: { value: 0 },
-    uSwimAmp: { value: 0.96 },
-    uTurnAmp: { value: 1.45 },
+    uSwimAmp: { value: 0.48 },
+    uTurnAmp: { value: 0.725 },
     uWaveNum: { value: 4.1 },
     uHalfLen: { value: halfLen },
     uSunIntensity: { value: 1.15 },

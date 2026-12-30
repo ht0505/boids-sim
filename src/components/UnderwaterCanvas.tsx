@@ -362,11 +362,11 @@ export function UnderwaterCanvas({
               .normalize();
             const pScale0 = engine.predScale[0];
             camera.position.set(
-              engine.predPosX[0] + smoothPredForward.x * (4.2 * pScale0),
+              engine.predPosX[0] + smoothPredForward.x * (2.1 * pScale0),
               engine.predPosY[0] +
-                smoothPredForward.y * (4.2 * pScale0) +
-                0.45 * pScale0,
-              engine.predPosZ[0] + smoothPredForward.z * (4.2 * pScale0),
+                smoothPredForward.y * (2.1 * pScale0) +
+                0.22 * pScale0,
+              engine.predPosZ[0] + smoothPredForward.z * (2.1 * pScale0),
             );
           }
         } else if (prevCameraMode === 'predatorView') {
@@ -424,11 +424,11 @@ export function UnderwaterCanvas({
 
         const pScale0 = engine.predScale[0];
         predEyePos.set(
-          engine.predPosX[0] + smoothPredForward.x * (4.2 * pScale0),
+          engine.predPosX[0] + smoothPredForward.x * (2.1 * pScale0),
           engine.predPosY[0] +
-            smoothPredForward.y * (4.2 * pScale0) +
-            0.45 * pScale0,
-          engine.predPosZ[0] + smoothPredForward.z * (4.2 * pScale0),
+            smoothPredForward.y * (2.1 * pScale0) +
+            0.22 * pScale0,
+          engine.predPosZ[0] + smoothPredForward.z * (2.1 * pScale0),
         );
         camera.position.lerp(predEyePos, 1 - Math.exp(-18.0 * dt));
 

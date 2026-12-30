@@ -10,7 +10,7 @@ import type { BehaviorParams, Vec3 } from '../types/simulation';
 const HASH_TABLE_SIZE = 4096;
 const HASH_MASK = HASH_TABLE_SIZE - 1;
 const MAX_NEIGHBOR_CHECKS = 48;
-const PREDATOR_DANGER_RADIUS = 18.0;
+const PREDATOR_DANGER_RADIUS = 15.0;
 const PREDATOR_DANGER_RADIUS_SQ =
   PREDATOR_DANGER_RADIUS * PREDATOR_DANGER_RADIUS;
 
@@ -577,9 +577,9 @@ export class BoidsEngine {
         const dy = py - this.predPosY[q];
         const dz = pz - this.predPosZ[q];
         const dSq = dx * dx + dy * dy + dz * dz;
-        if (dSq < 225 && dSq > 0.001) {
+        if (dSq < 100 && dSq > 0.001) {
           const d = Math.sqrt(dSq);
-          const repulse = (1 - d / 15) * 28.0;
+          const repulse = (1 - d / 10) * 28.0;
           fx += (dx / d) * repulse;
           fy += (dy / d) * repulse;
           fz += (dz / d) * repulse;
