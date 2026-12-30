@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "check": "tsc --noEmit && eslint . && vitest run && vite build"
+    "check": "tsc --noEmit && eslint . && vitest run && vite build",
+    "deploy": "npm run check && firebase deploy --only hosting"
   },
   "dependencies": {
     "react": "^19.0.0",
