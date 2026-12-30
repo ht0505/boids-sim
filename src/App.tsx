@@ -184,11 +184,14 @@ export function App() {
     );
   }, []);
 
+  const canvasKey = `${rendererMode}-${graphics.antialias ? 'msaa' : 'noaa'}`;
+
   return (
     <main className="app-root">
       {rendererMode === 'webgpu' ? (
         <Suspense fallback={null}>
           <UnderwaterWebGPUCanvas
+            key={canvasKey}
             behaviorParams={behaviorParams}
             envParams={envParams}
             graphics={graphics}
@@ -200,6 +203,7 @@ export function App() {
         </Suspense>
       ) : (
         <UnderwaterCanvas
+          key={canvasKey}
           behaviorParams={behaviorParams}
           envParams={envParams}
           graphics={graphics}

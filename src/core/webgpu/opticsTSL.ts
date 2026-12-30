@@ -9,54 +9,14 @@ import {
   mix,
   normalize,
   pow,
-  sRGBTransferEOTF,
   smoothstep,
-  sqrt,
   vec3,
 } from 'three/tsl';
 
 /**
- * Analytical inverse of `sRGBTransferOETF(acesFilmicToneMapping(L, 1.12))`.
- * Maps sRGB-authored underwater colors (identical to WebGL2's post-tonemap values)
- * into WebGPURenderer's Linear pre-ACES space with exact color fidelity (error <= 0.001).
- */
-export const srgbToLinearPreACES = Fn(
-  ([srgbColor]: [ReturnType<typeof vec3>]) => {
-    const clamped = clamp(srgbColor, 0.0, 0.975);
-    const hdrExcess = max(srgbColor.sub(0.975), 0.0);
-    const lin = sRGBTransferEOTF(clamped);
-
-    // Explicit dot products avoid any mat3 row/column-order ambiguity in TSL/WGSL
-    const y = vec3(
-      dot(lin, vec3(0.643038, 0.311187, 0.045775)),
-      dot(lin, vec3(0.059269, 0.931436, 0.009295)),
-      dot(lin, vec3(0.005962, 0.063929, 0.930118)),
-    );
-    const yy = clamp(y, 0.0, 0.97);
-
-    // Exact quadratic inverse of RRTAndODTFit
-    const A = float(1.0).sub(yy.mul(0.983729));
-    const B = float(0.0245786).sub(yy.mul(0.4259064));
-    const Cpos = float(0.000090537).add(yy.mul(0.238081));
-    const x = B.negate()
-      .add(sqrt(max(B.mul(B).add(A.mul(Cpos).mul(4.0)), 0.0)))
-      .div(A.mul(2.0));
-
-    const preExp = vec3(
-      dot(x, vec3(1.764741, -0.675778, -0.088963)),
-      dot(x, vec3(-0.147028, 1.160252, -0.013224)),
-      dot(x, vec3(-0.036337, -0.162436, 1.198773)),
-    );
-
-    return max(preExp, vec3(0.0))
-      .mul(0.6 / 1.12)
-      .add(hdrExcess.mul(3.2));
-  },
-);
-
-/**
- * TSL equivalent of sampleUnderwaterBackdrop used identically by Sky Dome,
- * Water Surface, and scene.fogNode so distant fish blend 100% seamlessly.
+ * Direct Linear-HDR underwater backdrop matching WebGL2's deep ocean gradient & sun glow
+ * without any per-pixel ACES roundtrip conversion overhead.
+ * Constants are pre-inverted from WebGL2 sRGB targets under ACESFilmic(exposure=1.12).
  */
 export const sampleUnderwaterBackdropTSL = Fn(
   ([
@@ -73,38 +33,44 @@ export const sampleUnderwaterBackdropTSL = Fn(
     const d = normalize(dir);
     const y = d.y;
 
-    const abyss = vec3(0.006, 0.038, 0.082);
-    const deepBlue = vec3(0.016, 0.132, 0.238);
-    const midCyan = vec3(0.052, 0.295, 0.442);
-    const upperGlow = vec3(0.215, 0.625, 0.745);
+    const abyss = vec3(0.0037, 0.0102, 0.0193);
+    const deepBlue = vec3(0.009, 0.0293, 0.0603);
+    const midCyan = vec3(0.0196, 0.075, 0.1391);
+    const upperGlow = vec3(0.0305, 0.2498, 0.4107);
 
-    const clarityShift = mix(float(0.76), float(1.14), clamp(clarity, 0.0, 1.0));
+    const clarityShift = mix(float(0.62), float(1.32), clamp(clarity, 0.0, 1.0));
     const col1 = mix(abyss, deepBlue, smoothstep(-0.68, -0.06, y));
     const col2 = mix(col1, midCyan.mul(clarityShift), smoothstep(-0.1, 0.34, y));
     const col3 = mix(
       col2,
-      upperGlow.mul(mix(float(0.78), float(1.05), sunIntensity.mul(0.75))),
+      upperGlow.mul(mix(float(0.66), float(1.12), sunIntensity.mul(0.75))),
       smoothstep(0.3, 0.9, y),
     );
 
     const sunDir = normalize(vec3(0.05, 0.98, 0.04));
     const sunDot = max(dot(d, sunDir), 0.0);
-    const halo = pow(sunDot, 6.5).mul(0.48).add(pow(sunDot, 24.0).mul(0.78));
+    // Keep zenith halo within controlled HDR range so Bloom stays silky (no blowout)
+    const halo = pow(sunDot, 6.5).mul(0.34).add(pow(sunDot, 24.0).mul(0.48));
     const haloTint = mix(
-      vec3(0.95, 0.97, 0.99),
-      vec3(0.64, 0.93, 1.0),
+      vec3(0.72, 0.78, 0.84),
+      vec3(0.28, 0.66, 0.82),
       blueTint,
     );
     const lit = col3.add(haloTint.mul(halo).mul(sunIntensity));
 
-    const luma = dot(lit, vec3(0.299, 0.587, 0.114));
-    const neutralWater = vec3(luma.mul(0.88), luma.mul(0.98), luma.mul(1.04));
-    return mix(neutralWater, lit, mix(float(0.28), float(1.0), clamp(blueTint, 0.0, 1.0)));
+    const luma = dot(lit, vec3(0.2126, 0.7152, 0.0722));
+    const neutralWater = vec3(luma.mul(0.84), luma.mul(0.98), luma.mul(1.08));
+    return mix(
+      neutralWater,
+      lit,
+      mix(float(0.28), float(1.0), clamp(blueTint, 0.0, 1.0)),
+    );
   },
 );
 
 /**
- * TSL equivalent of applyUnderwaterScattering (Beer-Lambert absorption + exact backdrop mix).
+ * Direct Linear-space Beer-Lambert absorption & exact backdrop scattering.
+ * Runs directly in scene.fogNode with zero per-pixel ACES forward/inverse overhead.
  */
 export const applyUnderwaterScatteringTSL = Fn(
   ([
@@ -130,12 +96,12 @@ export const applyUnderwaterScatteringTSL = Fn(
 
     const tint = clamp(blueTint, 0.0, 1.0);
     const absorption = mix(
-      vec3(1.12, 1.12, 1.12),
-      vec3(2.25, 1.18, 0.78),
+      vec3(2.2, 2.2, 2.2),
+      vec3(4.5, 2.35, 1.55),
       tint,
     );
     const transmittance = exp(absorption.mul(dist.mul(fogDensity).negate()));
-    const vis = exp(pow(dist.mul(fogDensity).mul(0.94), 1.18).negate());
+    const vis = exp(pow(dist.mul(fogDensity).mul(1.05), 1.22).negate());
 
     const inScatter = sampleUnderwaterBackdropTSL(
       viewDir,
@@ -146,7 +112,7 @@ export const applyUnderwaterScatteringTSL = Fn(
 
     const absorbed = surfaceColor
       .mul(transmittance)
-      .add(inScatter.mul(vec3(1.0, 1.0, 1.0).sub(transmittance)).mul(0.88));
+      .add(inScatter.mul(vec3(1.0, 1.0, 1.0).sub(transmittance)).mul(0.92));
     return mix(inScatter, absorbed, vis);
   },
 );

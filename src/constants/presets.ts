@@ -42,6 +42,7 @@ export const GRAPHICS_PRESETS: Record<
       godRays: 'low',
       bloom: false,
       fishDetail: 'low',
+      antialias: false,
     },
   },
   standard: {
@@ -55,6 +56,7 @@ export const GRAPHICS_PRESETS: Record<
       godRays: 'medium',
       bloom: false,
       fishDetail: 'high',
+      antialias: false,
     },
   },
   ultra: {
@@ -68,6 +70,7 @@ export const GRAPHICS_PRESETS: Record<
       godRays: 'high',
       bloom: true,
       fishDetail: 'high',
+      antialias: false,
     },
   },
 };

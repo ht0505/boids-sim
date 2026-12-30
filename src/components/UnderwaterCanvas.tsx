@@ -84,7 +84,7 @@ export function UnderwaterCanvas({
 
     const renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: graphicsRef.current.antialias,
       powerPreference: 'high-performance',
     });
     const isWebGL2 = renderer.capabilities.isWebGL2;

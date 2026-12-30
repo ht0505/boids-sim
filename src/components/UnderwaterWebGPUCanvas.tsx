@@ -101,7 +101,7 @@ export default function UnderwaterWebGPUCanvas({
       try {
         renderer = new WebGPURenderer({
           canvas,
-          antialias: true,
+          antialias: graphicsRef.current.antialias,
           powerPreference: 'high-performance',
         });
         await renderer.init();
@@ -173,11 +173,14 @@ export default function UnderwaterWebGPUCanvas({
         controls.maxPolarAngle = Math.PI * 0.84;
         controls.update();
 
-        // WebGPU native PostProcessing (BloomNode auto-sizes to half resolution in updateBefore)
+        // WebGPU native PostProcessing (BloomNode operates in Linear space before ACES!)
+        // WebGL2's sRGB threshold 0.80 maps to ~0.48-0.55 in Linear luminance, with a soft knee
+        // so the sunlit surface & upper god rays create the exact same silky aqua glow.
         const postProcessing = new PostProcessing(renderer);
         const scenePass = pass(scene, camera);
         const scenePassColor = scenePass.getTextureNode('output');
-        const bloomPass = bloom(scenePassColor, 0.28, 0.52, 0.8);
+        const bloomPass = bloom(scenePassColor, 0.44, 0.72, 0.46);
+        bloomPass.smoothWidth.value = 0.18;
         postProcessing.outputNode = scenePassColor.add(bloomPass);
 
         const environment = createUnderwaterEnvironmentWebGPU(scene, renderer);
@@ -411,7 +414,7 @@ export default function UnderwaterWebGPUCanvas({
           environment.update(elapsed, curEnv, curGraphics);
 
           try {
-            void renderer.compute(computeEngine.computePasses);
+            void renderer.compute(computeEngine.stepComputePasses());
             if (curGraphics.bloom) {
               postProcessing.render();
             } else {

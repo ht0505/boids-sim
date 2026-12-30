@@ -35,6 +35,7 @@ export interface GraphicsSettings {
   godRays: GodRayQuality;
   bloom: boolean;
   fishDetail: FishDetail;
+  antialias: boolean;
 }
 
 export interface SimulationStats {

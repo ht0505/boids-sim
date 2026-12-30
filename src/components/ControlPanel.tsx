@@ -574,7 +574,8 @@ export function ControlPanel({
           <div className="preset-note">
             Shared criteria (WebGL2 &amp; WebGPU): DPR {graphics.dpr.toFixed(2)} ·
             Map {graphics.shadowMapSize} · Mesh{' '}
-            {graphics.fishDetail === 'low' ? 'Low' : 'High'}
+            {graphics.fishDetail === 'low' ? 'Low' : 'High'} · MSAA{' '}
+            {graphics.antialias ? '4×' : 'OFF'}
           </div>
 
           <div className="panel-divider" />
@@ -622,6 +623,20 @@ export function ControlPanel({
               aria-pressed={graphics.shadows}
             >
               {graphics.shadows ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          <div className="toggle-row">
+            <span className="control-label">MSAA (4×)</span>
+            <button
+              type="button"
+              className={`toggle-pill ${graphics.antialias ? 'on' : ''}`}
+              onClick={() =>
+                onGraphicsChange({ antialias: !graphics.antialias })
+              }
+              aria-pressed={graphics.antialias}
+            >
+              {graphics.antialias ? 'ON' : 'OFF'}
             </button>
           </div>
 

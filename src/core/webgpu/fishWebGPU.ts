@@ -5,6 +5,7 @@ import {
 } from 'three/webgpu';
 import {
   Fn,
+  If,
   atan,
   attribute,
   cameraPosition,
@@ -26,6 +27,7 @@ import {
   smoothstep,
   uint,
   vec3,
+  vec4,
 } from 'three/tsl';
 import { MAX_PREDATORS } from '../../constants/presets';
 import {
@@ -86,7 +88,7 @@ function buildCausticsAndRimNode(optics: WebGPUOpticsUniforms) {
     .mul(float(0.11).add(upFacing.mul(0.09)))
     .mul(optics.uSunIntensity);
 
-  return causticGlow.add(rimGlow).mul(0.55);
+  return causticGlow.add(rimGlow).mul(0.48);
 }
 
 /**
@@ -134,17 +136,27 @@ export function createWebGPUSardineMesh(
   const uHalfLen = float(halfLen);
   const lenTotal = float(Math.max(halfLen * 2, 0.001));
 
-  // Transform vertex AND rotate normal entirely on GPU from interleaved boid storage buffer
+  // Transform vertex AND rotate normal entirely on GPU using precomputed ping-pong quaternion
   material.positionNode = Fn(() => {
     const base = uint(instanceIndex).mul(uint(BOID_STRIDE));
-    const posScale = computeState.boidDataNode.element(base);
-    const velBank = computeState.boidDataNode.element(base.add(uint(1)));
-    const st = computeState.boidDataNode.element(base.add(uint(2)));
+    const posScale = vec4(0, 0, 0, 1).toVar();
+    const instQuat = vec4(0, 0, 0, 1).toVar();
+    const st = vec4(0, 1, 0, 1).toVar();
+
+    // Uniform coherent branch across all threads reads only the active ping-pong buffer
+    // and skips velocity (+1) completely.
+    If(computeState.uReadB.equal(1), () => {
+      posScale.assign(computeState.boidNodeB.element(base));
+      instQuat.assign(computeState.boidNodeB.element(base.add(uint(2))));
+      st.assign(computeState.boidNodeB.element(base.add(uint(3))));
+    }).Else(() => {
+      posScale.assign(computeState.boidNodeA.element(base));
+      instQuat.assign(computeState.boidNodeA.element(base.add(uint(2))));
+      st.assign(computeState.boidNodeA.element(base.add(uint(3))));
+    });
 
     const instPos = posScale.xyz;
     const instScale = posScale.w;
-    const instVel = velBank.xyz;
-    const instBank = velBank.w;
     const aPhase = st.x;
     const aSwimAmp = st.y;
     const aTurnBend = st.z;
@@ -156,7 +168,11 @@ export function createWebGPUSardineMesh(
     const waveArg = aPhase.sub(ht.mul(uWaveNum));
 
     const swimOff = sin(waveArg).mul(amp).mul(bendEnv);
-    const headOff = sin(aPhase).negate().mul(amp).mul(0.075).mul(float(1.0).sub(ht));
+    const headOff = sin(aPhase)
+      .negate()
+      .mul(amp)
+      .mul(0.075)
+      .mul(float(1.0).sub(ht));
     const turnOff = aTurnBend.mul(uTurnAmp).mul(ht).mul(ht);
     const localPos = vec3(
       positionLocal.x.add(swimOff).add(headOff).add(turnOff),
@@ -164,7 +180,7 @@ export function createWebGPUSardineMesh(
       positionLocal.z,
     ).mul(instScale);
 
-    // Analytical slope rotates local normal before orienting to velocity basis
+    // Analytical slope rotates local normal before quaternion orientation
     const dWaveDt = amp.mul(
       dBendDt.mul(sin(waveArg)).sub(bendEnv.mul(uWaveNum).mul(cos(waveArg))),
     );
@@ -180,30 +196,17 @@ export function createWebGPUSardineMesh(
       ),
     );
 
-    // Orthonormal basis: +Z along velocity, with banking roll around forward axis
-    const forward = normalize(instVel.add(vec3(0.0001, 0, 0.0001)));
-    const worldUp = vec3(0, 1, 0);
-    const right0 = normalize(cross(worldUp, forward));
-    const up0 = cross(forward, right0);
+    // Fast branchless unit-quaternion rotation (replaces normalize + 2x cross + sin/cos per vertex)
+    const qv = instQuat.xyz;
+    const qw = instQuat.w;
+    const tPos = cross(qv, localPos).mul(2.0);
+    const rotPos = localPos.add(tPos.mul(qw)).add(cross(qv, tPos));
 
-    const cB = cos(instBank);
-    const sB = sin(instBank);
-    const right = right0.mul(cB).add(up0.mul(sB));
-    const up = up0.mul(cB).sub(right0.mul(sB));
+    const tNorm = cross(qv, bentNormal).mul(2.0);
+    const rotNorm = bentNormal.add(tNorm.mul(qw)).add(cross(qv, tNorm));
+    normalLocal.assign(normalize(rotNorm));
 
-    normalLocal.assign(
-      normalize(
-        right
-          .mul(bentNormal.x)
-          .add(up.mul(bentNormal.y))
-          .add(forward.mul(bentNormal.z)),
-      ),
-    );
-
-    return instPos
-      .add(right.mul(localPos.x))
-      .add(up.mul(localPos.y))
-      .add(forward.mul(localPos.z));
+    return instPos.add(rotPos);
   })();
 
   material.emissiveNode = buildCausticsAndRimNode(optics);
