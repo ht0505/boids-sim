@@ -556,60 +556,269 @@ function buildNormalMapFromHeightCanvas(
   return configureTexture(outCanvas, false);
 }
 
-function drawOverlappingScales(
+/** Deterministic seeded PRNG for rich, reproducible organic textures. */
+function createRng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+/** C0-continuous front/back profile curve with zero discontinuity at peakT. */
+function smoothProfile(
+  t: number,
+  nose: number,
+  peakT: number,
+  peak: number,
+  tail: number,
+  frontExp: number,
+  backExp: number,
+): number {
+  if (t <= peakT) {
+    const k = Math.max(0, t / peakT);
+    return nose + (peak - nose) * Math.pow(Math.sin(k * Math.PI * 0.5), frontExp);
+  }
+  const k = Math.min(1, (t - peakT) / (1 - peakT));
+  return tail + (peak - tail) * (1 - Math.pow(k, backExp));
+}
+
+function drawBiologicalScales(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  scaleW: number,
-  scaleH: number,
-  fillMode: 'height' | 'color',
+  baseW: number,
+  baseH: number,
+  mode: 'color' | 'height' | 'metal' | 'rough',
+  seed: number,
   alpha: number,
+  startFrac = 0.17,
 ): void {
+  const rng = createRng(seed);
   ctx.save();
-  ctx.globalAlpha = alpha;
-  const startX = Math.floor(w * 0.17);
-  const endX = Math.floor(w * 0.84);
+  const startX = Math.floor(w * startFrac);
+  const endX = Math.floor(w * 0.835);
 
-  for (let row = -1; row < h / scaleH + 2; row++) {
-    const y = row * scaleH;
-    const offset = row % 2 === 0 ? 0 : scaleW * 0.5;
-    for (let x = startX; x < endX; x += scaleW) {
-      const cx = x + offset;
-      if (fillMode === 'height') {
+  // Variable-size cycloid scales: slightly fuller mid-flank, finer near head/peduncle/belly
+  const xPositions: number[] = [];
+  let cursor = startX;
+  while (cursor < endX) {
+    const u = (cursor - startX) / (endX - startX);
+    const sizeFactor = 0.72 + Math.sin(u * Math.PI) * 0.42;
+    xPositions.push(cursor);
+    cursor += Math.max(6, baseW * sizeFactor);
+  }
+
+  for (let row = -1; row < h / baseH + 2; row++) {
+    const vBase = (row * baseH) / h;
+    // Slightly finer scales near belly & dorsal ridge
+    const rowSize = 0.78 + Math.sin(Math.max(0, Math.min(1, vBase)) * Math.PI) * 0.34;
+    const y = row * baseH;
+    const offset = row % 2 === 0 ? 0 : baseW * 0.46;
+
+    for (let xi = 0; xi < xPositions.length; xi++) {
+      const x = xPositions[xi] + offset;
+      const u = x / w;
+      const jitter = rng() - 0.5;
+      const rScale = baseH * 0.62 * rowSize;
+      // Soft mask so scales fade gracefully near extreme belly/dorsal/head edges
+      const edgeFade =
+        Math.min(1, (u - startFrac) * 14) *
+        Math.min(1, (0.835 - u) * 12) *
+        (0.45 + 0.55 * Math.sin(Math.max(0, Math.min(1, y / h)) * Math.PI));
+      if (edgeFade <= 0.05) continue;
+
+      if (mode === 'color') {
+        const isDorsal = y < h * 0.36;
+        // Soft translucent scale fill variation (NO harsh cartoon outlines)
+        const bright = 185 + jitter * 58;
+        ctx.globalAlpha = alpha * edgeFade * (0.28 + Math.abs(jitter) * 0.65);
+        ctx.fillStyle = isDorsal
+          ? `rgb(${Math.round(40 + jitter * 24)}, ${Math.round(92 + jitter * 32)}, ${Math.round(118 + jitter * 30)})`
+          : `rgb(${Math.round(bright)}, ${Math.round(bright + 10)}, ${Math.round(bright + 16)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, rScale, -Math.PI * 0.52, Math.PI * 0.52);
+        ctx.fill();
+
+        // Delicate soft rim glint on exposed posterior scale edge
+        ctx.globalAlpha = alpha * edgeFade * (isDorsal ? 0.16 : 0.28);
+        ctx.strokeStyle = isDorsal ? '#7ab2c8' : '#f2f9fc';
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.arc(x - 0.8, y, rScale * 0.94, -Math.PI * 0.44, Math.PI * 0.44);
+        ctx.stroke();
+
+        // Subtle organic shadow tucked behind overlapping edge
+        ctx.globalAlpha = alpha * edgeFade * (isDorsal ? 0.18 : 0.14);
+        ctx.strokeStyle = '#1d3a4e';
+        ctx.lineWidth = 0.75;
+        ctx.beginPath();
+        ctx.arc(x + 0.7, y, rScale * 0.98, -Math.PI * 0.46, Math.PI * 0.46);
+        ctx.stroke();
+      } else if (mode === 'height') {
+        ctx.globalAlpha = alpha * edgeFade;
         const g = ctx.createRadialGradient(
-          cx - scaleW * 0.18,
+          x - rScale * 0.22,
           y,
-          1,
-          cx,
+          0.8,
+          x,
           y,
-          scaleH * 0.72,
+          rScale * 1.05,
         );
-        g.addColorStop(0.0, 'rgba(220,220,220,0.85)');
-        g.addColorStop(0.7, 'rgba(145,145,145,0.5)');
-        g.addColorStop(1.0, 'rgba(65,65,65,0.85)');
+        const crest = Math.round(188 + jitter * 22);
+        g.addColorStop(0.0, `rgb(${crest},${crest},${crest})`);
+        g.addColorStop(0.72, 'rgb(138,138,138)');
+        g.addColorStop(1.0, 'rgb(88,88,88)');
         ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.arc(cx, y, scaleH * 0.65, -Math.PI * 0.5, Math.PI * 0.5);
+        ctx.arc(x, y, rScale, -Math.PI * 0.5, Math.PI * 0.5);
+        ctx.fill();
+      } else if (mode === 'metal') {
+        // Subtle per-scale guanine platelet reflectance variation
+        const v = Math.round(128 + jitter * 48);
+        ctx.globalAlpha = alpha * edgeFade;
+        ctx.fillStyle = `rgb(${v},${v},${v})`;
+        ctx.beginPath();
+        ctx.arc(x, y, rScale * 0.88, -Math.PI * 0.48, Math.PI * 0.48);
         ctx.fill();
       } else {
-        ctx.strokeStyle = 'rgba(28, 56, 78, 0.55)';
-        ctx.lineWidth = 1.2;
+        // Slight per-scale satin roughness variance
+        const v = Math.round(92 + jitter * 36);
+        ctx.globalAlpha = alpha * edgeFade;
+        ctx.fillStyle = `rgb(${v},${v},${v})`;
         ctx.beginPath();
-        ctx.arc(cx, y, scaleH * 0.64, -Math.PI * 0.48, Math.PI * 0.48);
-        ctx.stroke();
-
-        ctx.strokeStyle = 'rgba(235, 250, 255, 0.48)';
-        ctx.lineWidth = 0.9;
-        ctx.beginPath();
-        ctx.arc(cx - 1.5, y, scaleH * 0.6, -Math.PI * 0.44, Math.PI * 0.44);
-        ctx.stroke();
+        ctx.arc(x, y, rScale * 0.88, -Math.PI * 0.48, Math.PI * 0.48);
+        ctx.fill();
       }
     }
   }
   ctx.restore();
 }
 
-function drawFinRays(
+function drawOrganicDorsalMottle(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  colors: string[],
+  maxYFrac: number,
+  seed: number,
+  count: number,
+): void {
+  const rng = createRng(seed);
+  ctx.save();
+  for (let i = 0; i < count; i++) {
+    const cx = rng() * w * 0.84;
+    const cy = rng() * h * maxYFrac;
+    const rx = 18 + rng() * 68;
+    const ry = 6 + rng() * 20;
+    const rot = (rng() - 0.5) * 0.42;
+    const col = colors[Math.floor(rng() * colors.length)];
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    ctx.scale(1, ry / rx);
+    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+    grad.addColorStop(0.0, col);
+    grad.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.globalAlpha = 0.24 + rng() * 0.28;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawRealisticEye(
+  ctx: CanvasRenderingContext2D,
+  ex: number,
+  ey: number,
+  outerRadius: number,
+  irisOuter: string,
+  irisMid: string,
+  irisInner: string,
+  seed: number,
+): void {
+  const rng = createRng(seed);
+  ctx.save();
+
+  // Subtle recessed orbital shadow ring around eye socket
+  const socketGrad = ctx.createRadialGradient(
+    ex,
+    ey,
+    outerRadius * 0.72,
+    ex,
+    ey,
+    outerRadius * 1.38,
+  );
+  socketGrad.addColorStop(0.0, 'rgba(10, 22, 34, 0.78)');
+  socketGrad.addColorStop(0.6, 'rgba(18, 38, 54, 0.36)');
+  socketGrad.addColorStop(1.0, 'rgba(18, 38, 54, 0)');
+  ctx.fillStyle = socketGrad;
+  ctx.beginPath();
+  ctx.arc(ex, ey, outerRadius * 1.38, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Iris base gradient (slightly darker toward top under brow)
+  const irisGrad = ctx.createLinearGradient(
+    ex,
+    ey - outerRadius,
+    ex,
+    ey + outerRadius,
+  );
+  irisGrad.addColorStop(0.0, irisOuter);
+  irisGrad.addColorStop(0.42, irisMid);
+  irisGrad.addColorStop(1.0, irisInner);
+  ctx.fillStyle = irisGrad;
+  ctx.beginPath();
+  ctx.arc(ex, ey, outerRadius, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Fine radial iris fibers
+  const fiberCount = 44;
+  for (let i = 0; i < fiberCount; i++) {
+    const ang = (i / fiberCount) * Math.PI * 2 + (rng() - 0.5) * 0.08;
+    const r0 = outerRadius * (0.58 + rng() * 0.08);
+    const r1 = outerRadius * (0.86 + rng() * 0.12);
+    ctx.strokeStyle =
+      rng() > 0.45 ? 'rgba(255, 250, 232, 0.22)' : 'rgba(20, 32, 42, 0.26)';
+    ctx.lineWidth = 0.75 + rng() * 0.9;
+    ctx.beginPath();
+    ctx.moveTo(ex + Math.cos(ang) * r0, ey + Math.sin(ang) * r0);
+    ctx.lineTo(ex + Math.cos(ang) * r1, ey + Math.sin(ang) * r1);
+    ctx.stroke();
+  }
+
+  // Dark limbal ring around iris edge
+  ctx.strokeStyle = 'rgba(12, 22, 32, 0.75)';
+  ctx.lineWidth = outerRadius * 0.1;
+  ctx.beginPath();
+  ctx.arc(ex, ey, outerRadius * 0.96, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Crisp deep pupil (no fake painted white dot — real 3D dome catches scene lighting!)
+  const pupilGrad = ctx.createRadialGradient(
+    ex - outerRadius * 0.08,
+    ey - outerRadius * 0.08,
+    1,
+    ex,
+    ey,
+    outerRadius * 0.62,
+  );
+  pupilGrad.addColorStop(0.0, '#040a10');
+  pupilGrad.addColorStop(0.84, '#08131d');
+  pupilGrad.addColorStop(1.0, '#182b3a');
+  ctx.fillStyle = pupilGrad;
+  ctx.beginPath();
+  ctx.arc(ex, ey, outerRadius * 0.6, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawBranchingFinRays(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
@@ -619,13 +828,27 @@ function drawFinRays(
 ): void {
   ctx.save();
   ctx.strokeStyle = strokeStyle;
-  ctx.lineWidth = lineWidth;
   for (let i = 0; i < rayCount; i++) {
     const frac = i / (rayCount - 1);
     const fy = frac * h;
+    const sy = h * 0.5 + (fy - h * 0.5) * 0.22;
+    const my = h * 0.5 + (fy - h * 0.5) * 0.62;
+
+    ctx.lineWidth = lineWidth;
     ctx.beginPath();
-    ctx.moveTo(w * 0.82, h * 0.5 + (fy - h * 0.5) * 0.24);
-    ctx.quadraticCurveTo(w * 0.91, h * 0.5 + (fy - h * 0.5) * 0.68, w, fy);
+    ctx.moveTo(w * 0.82, sy);
+    ctx.quadraticCurveTo(w * 0.91, my, w * 0.945, h * 0.5 + (fy - h * 0.5) * 0.82);
+    ctx.stroke();
+
+    // Subtle secondary bifurcation toward fin margin
+    ctx.lineWidth = lineWidth * 0.65;
+    const bx = w * 0.94;
+    const by = h * 0.5 + (fy - h * 0.5) * 0.8;
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.lineTo(w, fy - 4);
+    ctx.moveTo(bx, by);
+    ctx.lineTo(w, fy + 4);
     ctx.stroke();
   }
   ctx.restore();
@@ -634,142 +857,263 @@ function drawFinRays(
 function createSardineTextures(eyeU: number, eyeV: number): {
   map: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
+  metalnessMap: THREE.CanvasTexture;
   normalMap: THREE.CanvasTexture;
 } {
   const w = 1024;
   const h = 512;
   const ex = eyeU * w;
   const ey = (1 - eyeV) * h;
+  const rng = createRng(40219);
 
-  // 1. Albedo color map
+  // 1. Albedo color map — authentic Japanese pilchard (Sardinops melanostictus)
   const { canvas: cColor, ctx } = createCanvasPair(w, h);
   const bodyGrad = ctx.createLinearGradient(0, 0, 0, h);
-  bodyGrad.addColorStop(0.0, '#0d2e4a');
-  bodyGrad.addColorStop(0.2, '#1f5e84');
-  bodyGrad.addColorStop(0.36, '#6caac6');
-  bodyGrad.addColorStop(0.48, '#d4e8f2');
-  bodyGrad.addColorStop(0.68, '#ebf4f8');
-  bodyGrad.addColorStop(0.88, '#dcebf2');
-  bodyGrad.addColorStop(1.0, '#b9d4e2');
+  bodyGrad.addColorStop(0.0, '#0f2d45'); // Deep marine indigo-teal dorsal
+  bodyGrad.addColorStop(0.18, '#1c4f6d'); // Pelagic blue-green back
+  bodyGrad.addColorStop(0.32, '#4a7f99'); // Soft steel-teal upper shoulder
+  bodyGrad.addColorStop(0.45, '#9ec0cf'); // Natural muted silver-blue transition
+  bodyGrad.addColorStop(0.62, '#cedce2'); // Organic pearlescent silver flank
+  bodyGrad.addColorStop(0.84, '#dfe8ec'); // Soft cream-silver belly
+  bodyGrad.addColorStop(1.0, '#bdd0d8');
   ctx.fillStyle = bodyGrad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle iridescent cyan-blue stripe along upper shoulder
-  const iridGrad = ctx.createLinearGradient(0, h * 0.24, 0, h * 0.48);
-  iridGrad.addColorStop(0.0, 'rgba(32, 138, 178, 0.42)');
-  iridGrad.addColorStop(0.55, 'rgba(135, 212, 236, 0.28)');
-  iridGrad.addColorStop(1.0, 'rgba(200, 236, 248, 0)');
+  // Organic pelagic camouflage mottling along dorsal ridge
+  drawOrganicDorsalMottle(
+    ctx,
+    w,
+    h,
+    ['#0b2236', '#15445e', '#266179', '#10334d'],
+    0.34,
+    1071,
+    46,
+  );
+
+  // Subtle biological guanine-iridescent cyan & pale-gold shoulder band
+  const iridGrad = ctx.createLinearGradient(0, h * 0.27, 0, h * 0.49);
+  iridGrad.addColorStop(0.0, 'rgba(34, 126, 152, 0.28)');
+  iridGrad.addColorStop(0.48, 'rgba(130, 198, 212, 0.22)');
+  iridGrad.addColorStop(0.76, 'rgba(202, 194, 156, 0.14)');
+  iridGrad.addColorStop(1.0, 'rgba(202, 224, 232, 0)');
   ctx.fillStyle = iridGrad;
-  ctx.fillRect(0, h * 0.24, w, h * 0.24);
+  ctx.fillRect(0, h * 0.27, w, h * 0.22);
 
-  drawOverlappingScales(ctx, w, h, 18, 15, 'color', 0.34);
+  // Layered variable-size natural cycloid scales
+  drawBiologicalScales(ctx, w, h, 15, 13, 'color', 8821, 0.85, 0.16);
 
-  // Subtle characteristic sardine spots along upper flank
-  ctx.fillStyle = 'rgba(18, 44, 68, 0.56)';
-  for (let i = 0; i < 9; i++) {
-    const sx = w * (0.26 + i * 0.056);
-    const sy = h * (0.315 + Math.sin(i * 0.65) * 0.01);
+  // Authentic Maiwashi row of soft-edged blue-slate lateral spots + smaller flecks
+  for (let i = 0; i < 8; i++) {
+    const sx = w * (0.25 + i * 0.058 + (rng() - 0.5) * 0.012);
+    const sy = h * (0.315 + Math.sin(i * 0.72) * 0.014 + (rng() - 0.5) * 0.012);
+    const rx = 7.5 + rng() * 5.0;
+    const ry = 4.6 + rng() * 3.0;
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate((rng() - 0.5) * 0.2);
+    ctx.scale(1, ry / rx);
+    const sg = ctx.createRadialGradient(0, 0, 1, 0, 0, rx);
+    sg.addColorStop(0.0, 'rgba(18, 42, 64, 0.62)');
+    sg.addColorStop(0.6, 'rgba(26, 56, 80, 0.34)');
+    sg.addColorStop(1.0, 'rgba(26, 56, 80, 0)');
+    ctx.fillStyle = sg;
     ctx.beginPath();
-    ctx.ellipse(sx, sy, 8.5, 5.2, 0.08, 0, Math.PI * 2);
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+
+    // Faint secondary fleck
+    if (i % 2 === 0) {
+      ctx.fillStyle = 'rgba(22, 48, 70, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(sx + 16, sy + 9, 4.2, 2.5, 0.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
-  // Sculpted operculum (gill cover) & preopercle creases
+  // Head & layered operculum / preopercle shading
+  const cheekGrad = ctx.createRadialGradient(
+    w * 0.125,
+    h * 0.5,
+    6,
+    w * 0.125,
+    h * 0.52,
+    h * 0.22,
+  );
+  cheekGrad.addColorStop(0.0, 'rgba(218, 232, 238, 0.42)');
+  cheekGrad.addColorStop(0.65, 'rgba(164, 196, 208, 0.18)');
+  cheekGrad.addColorStop(1.0, 'rgba(164, 196, 208, 0)');
+  ctx.fillStyle = cheekGrad;
+  ctx.fillRect(w * 0.05, h * 0.28, w * 0.14, h * 0.48);
+
+  // Soft dark gill slit margin & layered operculum arc
   ctx.save();
-  ctx.strokeStyle = 'rgba(18, 42, 62, 0.72)';
-  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(14, 34, 52, 0.68)';
+  ctx.lineWidth = 6.0;
+  ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.arc(w * 0.145, h * 0.52, h * 0.24, -Math.PI * 0.38, Math.PI * 0.44);
+  ctx.arc(w * 0.132, h * 0.52, h * 0.225, -Math.PI * 0.36, Math.PI * 0.42);
   ctx.stroke();
-  ctx.strokeStyle = 'rgba(236, 250, 255, 0.78)';
-  ctx.lineWidth = 2.6;
+
+  ctx.strokeStyle = 'rgba(228, 240, 246, 0.52)';
+  ctx.lineWidth = 2.0;
   ctx.beginPath();
-  ctx.arc(w * 0.141, h * 0.52, h * 0.236, -Math.PI * 0.36, Math.PI * 0.42);
+  ctx.arc(w * 0.127, h * 0.52, h * 0.22, -Math.PI * 0.34, Math.PI * 0.4);
+  ctx.stroke();
+
+  // Subtle preopercle ridge
+  ctx.strokeStyle = 'rgba(34, 62, 82, 0.34)';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(w * 0.104, h * 0.51, h * 0.175, -Math.PI * 0.26, Math.PI * 0.34);
   ctx.stroke();
   ctx.restore();
 
-  // Snout shading & dark mouth line
-  const snoutGrad = ctx.createLinearGradient(0, 0, w * 0.1, 0);
-  snoutGrad.addColorStop(0, 'rgba(12, 34, 56, 0.68)');
-  snoutGrad.addColorStop(1, 'rgba(12, 34, 56, 0)');
+  // Snout dorsal shading, nostril pit, sculpted maxilla & lower jaw line
+  const snoutGrad = ctx.createLinearGradient(0, 0, w * 0.09, 0);
+  snoutGrad.addColorStop(0, 'rgba(12, 32, 48, 0.62)');
+  snoutGrad.addColorStop(1, 'rgba(12, 32, 48, 0)');
   ctx.fillStyle = snoutGrad;
-  ctx.fillRect(0, 0, w * 0.1, h);
+  ctx.fillRect(0, 0, w * 0.09, h * 0.54);
 
-  ctx.strokeStyle = 'rgba(10, 24, 38, 0.85)';
-  ctx.lineWidth = 4;
+  // Nostril pit
+  ctx.fillStyle = 'rgba(14, 30, 44, 0.55)';
   ctx.beginPath();
-  ctx.moveTo(w * 0.012, h * 0.56);
-  ctx.quadraticCurveTo(w * 0.048, h * 0.58, w * 0.082, h * 0.6);
+  ctx.ellipse(ex - 42, ey - 10, 5.5, 3.0, -0.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Mouth cleft & maxilla fold
+  ctx.strokeStyle = 'rgba(12, 26, 38, 0.8)';
+  ctx.lineWidth = 3.8;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(w * 0.014, h * 0.555);
+  ctx.quadraticCurveTo(w * 0.044, h * 0.578, w * 0.074, h * 0.602);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(218, 232, 238, 0.38)';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(w * 0.018, h * 0.568);
+  ctx.quadraticCurveTo(w * 0.045, h * 0.59, w * 0.07, h * 0.614);
   ctx.stroke();
 
-  // Glossy eye matching 3D eyeball dome position
-  ctx.fillStyle = '#0e2436';
+  // Subtle biological lateral line
+  ctx.strokeStyle = 'rgba(42, 74, 92, 0.24)';
+  ctx.lineWidth = 2.0;
   ctx.beginPath();
-  ctx.arc(ex, ey, 30, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#dceef6';
-  ctx.beginPath();
-  ctx.arc(ex, ey, 26, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#060f18';
-  ctx.beginPath();
-  ctx.arc(ex, ey, 17, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(230, 248, 255, 0.92)';
-  ctx.beginPath();
-  ctx.arc(ex - 6, ey - 6, 5.2, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.moveTo(w * 0.19, h * 0.43);
+  ctx.quadraticCurveTo(w * 0.5, h * 0.46, w * 0.82, h * 0.5);
+  ctx.stroke();
 
-  // Translucent blue-slate tail fin region with crisp rays
+  // Lifelike eye with radial silver-champagne iris (no fake painted highlight dot)
+  drawRealisticEye(
+    ctx,
+    ex,
+    ey,
+    24,
+    '#7c97a6',
+    '#c8d8de',
+    '#dae3e4',
+    3091,
+  );
+
+  // Delicate translucent rayed tail fin region
   const tailGrad = ctx.createLinearGradient(w * 0.82, 0, w, 0);
-  tailGrad.addColorStop(0, '#5a88a4');
-  tailGrad.addColorStop(0.55, '#3b627b');
-  tailGrad.addColorStop(1, '#203c52');
+  tailGrad.addColorStop(0.0, '#6a8e9f');
+  tailGrad.addColorStop(0.45, '#4c6e81');
+  tailGrad.addColorStop(1.0, '#2a4557');
   ctx.fillStyle = tailGrad;
   ctx.fillRect(w * 0.82, 0, w * 0.18, h);
-  drawFinRays(ctx, w, h, 'rgba(220, 244, 255, 0.28)', 2.0, 26);
+  drawBranchingFinRays(ctx, w, h, 'rgba(220, 238, 246, 0.26)', 1.8, 24);
+  drawBranchingFinRays(ctx, w, h, 'rgba(26, 48, 62, 0.28)', 0.9, 24);
 
-  // 2. Roughness map (mirror-bright silver flanks, matte fins, glossy eye)
+  // 2. Calibrated Roughness map (material.roughness = 1.0 -> exact PBR values!)
+  // Dorsal: ~0.44-0.54 (112-138), silver flank: ~0.28-0.38 (72-97), belly: ~0.36-0.44 (92-112), fins: ~0.66-0.78, eye: 0.08
   const { canvas: cRough, ctx: rCtx } = createCanvasPair(w, h);
   const rGrad = rCtx.createLinearGradient(0, 0, 0, h);
-  rGrad.addColorStop(0.0, '#626262');
-  rGrad.addColorStop(0.28, '#383838');
-  rGrad.addColorStop(0.56, '#242424');
-  rGrad.addColorStop(0.84, '#2c2c2c');
-  rGrad.addColorStop(1.0, '#444444');
+  rGrad.addColorStop(0.0, '#848484'); // 0.52 dorsal skin
+  rGrad.addColorStop(0.24, '#6e6e6e'); // 0.43 upper shoulder
+  rGrad.addColorStop(0.48, '#4e4e4e'); // 0.31 satin wet flank
+  rGrad.addColorStop(0.68, '#545454'); // 0.33 mid-lower flank
+  rGrad.addColorStop(0.88, '#686868'); // 0.41 belly
+  rGrad.addColorStop(1.0, '#727272'); // 0.45 lower seam
   rCtx.fillStyle = rGrad;
   rCtx.fillRect(0, 0, w, h);
-  rCtx.fillStyle = '#9a9a9a';
+  drawBiologicalScales(rCtx, w, h, 15, 13, 'rough', 8821, 0.45, 0.16);
+  // Translucent matte fins
+  const finRough = rCtx.createLinearGradient(w * 0.82, 0, w, 0);
+  finRough.addColorStop(0, '#9c9c9c');
+  finRough.addColorStop(1, '#c6c6c6'); // 0.78
+  rCtx.fillStyle = finRough;
   rCtx.fillRect(w * 0.82, 0, w * 0.18, h);
-  rCtx.fillStyle = '#141414';
+  // Glossy eye cornea
+  rCtx.fillStyle = '#141414'; // 0.08
   rCtx.beginPath();
-  rCtx.arc(ex, ey, 26, 0, Math.PI * 2);
+  rCtx.arc(ex, ey, 24, 0, Math.PI * 2);
   rCtx.fill();
 
-  // 3. Height canvas -> Sobel tangent-space Normal map
+  // 3. Calibrated Metalness map (material.metalness = 1.0 -> exact PBR values!)
+  // Organic dorsal/head/fins: 0.06-0.12 (15-31), guanine silver mid-flank: 0.32-0.42 (82-107), belly: 0.22-0.28
+  const { canvas: cMetal, ctx: mCtx } = createCanvasPair(w, h);
+  const mGrad = mCtx.createLinearGradient(0, 0, 0, h);
+  mGrad.addColorStop(0.0, '#141414'); // 0.08 organic dorsal
+  mGrad.addColorStop(0.24, '#242424'); // 0.14
+  mGrad.addColorStop(0.38, '#464646'); // 0.27 iridescent ramp
+  mGrad.addColorStop(0.56, '#626262'); // 0.38 natural silver flank
+  mGrad.addColorStop(0.76, '#505050'); // 0.31
+  mGrad.addColorStop(0.92, '#3a3a3a'); // 0.23 belly
+  mGrad.addColorStop(1.0, '#2c2c2c'); // 0.17
+  mCtx.fillStyle = mGrad;
+  mCtx.fillRect(0, 0, w, h);
+  drawBiologicalScales(mCtx, w, h, 15, 13, 'metal', 8821, 0.38, 0.16);
+  // Non-metallic head skin & fins
+  mCtx.fillStyle = 'rgba(18, 18, 18, 0.52)';
+  mCtx.fillRect(0, 0, w * 0.12, h * 0.5);
+  mCtx.fillStyle = '#141414'; // 0.08 fins
+  mCtx.fillRect(w * 0.82, 0, w * 0.18, h);
+  // Dielectric glossy eye cornea
+  mCtx.fillStyle = '#0a0a0a'; // 0.04
+  mCtx.beginPath();
+  mCtx.arc(ex, ey, 24, 0, Math.PI * 2);
+  mCtx.fill();
+
+  // 4. Refined Height canvas -> Sobel tangent-space Normal map
   const { canvas: cHeight, ctx: hCtx } = createCanvasPair(w, h);
   hCtx.fillStyle = '#808080';
   hCtx.fillRect(0, 0, w, h);
-  drawOverlappingScales(hCtx, w, h, 18, 15, 'height', 0.65);
+  drawBiologicalScales(hCtx, w, h, 15, 13, 'height', 8821, 0.58, 0.16);
 
-  // Gill plate groove in heightmap
-  hCtx.strokeStyle = '#202020';
-  hCtx.lineWidth = 7;
+  // Operculum groove, preopercle ridge, jaw seam & lateral line
+  hCtx.strokeStyle = '#303030';
+  hCtx.lineWidth = 5.5;
   hCtx.beginPath();
-  hCtx.arc(w * 0.145, h * 0.52, h * 0.24, -Math.PI * 0.38, Math.PI * 0.44);
+  hCtx.arc(w * 0.132, h * 0.52, h * 0.225, -Math.PI * 0.36, Math.PI * 0.42);
   hCtx.stroke();
-  drawFinRays(hCtx, w, h, 'rgba(225, 225, 225, 0.72)', 3.0, 26);
+  hCtx.strokeStyle = '#606060';
+  hCtx.lineWidth = 2.6;
+  hCtx.beginPath();
+  hCtx.arc(w * 0.104, h * 0.51, h * 0.175, -Math.PI * 0.26, Math.PI * 0.34);
+  hCtx.stroke();
+  hCtx.strokeStyle = '#383838';
+  hCtx.lineWidth = 3.2;
+  hCtx.beginPath();
+  hCtx.moveTo(w * 0.014, h * 0.555);
+  hCtx.quadraticCurveTo(w * 0.044, h * 0.578, w * 0.074, h * 0.602);
+  hCtx.stroke();
+  drawBranchingFinRays(hCtx, w, h, 'rgba(205, 205, 205, 0.62)', 2.4, 24);
 
   return {
     map: configureTexture(cColor, true),
     roughnessMap: configureTexture(cRough, false),
-    normalMap: buildNormalMapFromHeightCanvas(cHeight, 2.2),
+    metalnessMap: configureTexture(cMetal, false),
+    normalMap: buildNormalMapFromHeightCanvas(cHeight, 1.35),
   };
 }
 
 function createKampachiTextures(eyeU: number, eyeV: number): {
   map: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
+  metalnessMap: THREE.CanvasTexture;
   normalMap: THREE.CanvasTexture;
 } {
   const w = 1024;
@@ -777,27 +1121,39 @@ function createKampachiTextures(eyeU: number, eyeV: number): {
   const ex = eyeU * w;
   const ey = (1 - eyeV) * h;
 
-  // 1. Albedo color map
+  // 1. Albedo color map — authentic greater amberjack (Seriola dumerili)
   const { canvas: cColor, ctx } = createCanvasPair(w, h);
   const bodyGrad = ctx.createLinearGradient(0, 0, 0, h);
-  bodyGrad.addColorStop(0.0, '#162f42'); // Deep steel-slate dorsal
-  bodyGrad.addColorStop(0.2, '#2f556c'); // Blue-grey upper shoulder
-  bodyGrad.addColorStop(0.38, '#739aa8'); // Cool metallic upper flank
-  bodyGrad.addColorStop(0.55, '#bdd0d8'); // Satin silver mid-body
-  bodyGrad.addColorStop(0.82, '#dfe9ee'); // Pearlescent white belly
-  bodyGrad.addColorStop(1.0, '#9fb6c2');
+  bodyGrad.addColorStop(0.0, '#182f40'); // Deep slate-blue/olive dorsal
+  bodyGrad.addColorStop(0.2, '#335466'); // Steel-blue upper shoulder
+  bodyGrad.addColorStop(0.38, '#7394a1'); // Satin cool upper flank
+  bodyGrad.addColorStop(0.56, '#b8cad2'); // Organic pearly silver mid-body
+  bodyGrad.addColorStop(0.82, '#dae4e8'); // Pale pearl belly
+  bodyGrad.addColorStop(1.0, '#9cb2bc');
   ctx.fillStyle = bodyGrad;
   ctx.fillRect(0, 0, w, h);
 
-  drawOverlappingScales(ctx, w, h, 14, 12, 'color', 0.2);
+  // Subtle organic pelagic dorsal mottling
+  drawOrganicDorsalMottle(
+    ctx,
+    w,
+    h,
+    ['#102330', '#23404e', '#3a555e', '#1c3844'],
+    0.34,
+    5519,
+    40,
+  );
 
-  // Iconic pale golden-amber horizontal lateral band from snout/eye to tail base
-  const stripeGrad = ctx.createLinearGradient(0, h * 0.35, 0, h * 0.59);
-  stripeGrad.addColorStop(0.0, 'rgba(196, 174, 98, 0.0)');
-  stripeGrad.addColorStop(0.28, 'rgba(198, 176, 102, 0.64)');
-  stripeGrad.addColorStop(0.5, 'rgba(222, 198, 118, 0.78)');
-  stripeGrad.addColorStop(0.76, 'rgba(182, 160, 92, 0.45)');
-  stripeGrad.addColorStop(1.0, 'rgba(182, 160, 92, 0.0)');
+  // Ultra-fine amberjack micro-scales
+  drawBiologicalScales(ctx, w, h, 11, 9.5, 'color', 3319, 0.56, 0.165);
+
+  // Iconic pale golden-amber horizontal lateral band from gill cover to caudal peduncle
+  const stripeGrad = ctx.createLinearGradient(0, h * 0.35, 0, h * 0.6);
+  stripeGrad.addColorStop(0.0, 'rgba(192, 168, 92, 0.0)');
+  stripeGrad.addColorStop(0.28, 'rgba(194, 170, 96, 0.58)');
+  stripeGrad.addColorStop(0.5, 'rgba(216, 190, 110, 0.72)');
+  stripeGrad.addColorStop(0.76, 'rgba(176, 154, 86, 0.38)');
+  stripeGrad.addColorStop(1.0, 'rgba(176, 154, 86, 0.0)');
   ctx.fillStyle = stripeGrad;
   ctx.beginPath();
   ctx.moveTo(w * 0.04, h * 0.44);
@@ -807,129 +1163,164 @@ function createKampachiTextures(eyeU: number, eyeV: number): {
   ctx.closePath();
   ctx.fill();
 
-  // Signature Kampachi dark amber diagonal eye-bar
+  // Signature Kampachi diagonal bronze-amber eye chevron (hachimaki band)
   ctx.save();
   const barGrad = ctx.createLinearGradient(w * 0.03, h * 0.04, w * 0.14, h * 0.5);
-  barGrad.addColorStop(0.0, 'rgba(66, 56, 28, 0.75)');
-  barGrad.addColorStop(0.55, 'rgba(116, 98, 48, 0.58)');
-  barGrad.addColorStop(1.0, 'rgba(116, 98, 48, 0)');
+  barGrad.addColorStop(0.0, 'rgba(64, 52, 24, 0.72)');
+  barGrad.addColorStop(0.55, 'rgba(116, 94, 44, 0.56)');
+  barGrad.addColorStop(1.0, 'rgba(116, 94, 44, 0)');
   ctx.strokeStyle = barGrad;
   ctx.lineWidth = 34;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(w * 0.14, h * 0.11);
-  ctx.lineTo(ex - 16, ey + 14);
+  ctx.moveTo(w * 0.142, h * 0.105);
+  ctx.lineTo(ex - 16, ey + 15);
   ctx.stroke();
   ctx.restore();
 
-  // Sculpted operculum & preopercle gill creases
+  // Layered operculum & preopercle gill creases
   ctx.save();
-  ctx.strokeStyle = 'rgba(14, 30, 42, 0.82)';
-  ctx.lineWidth = 7.5;
+  ctx.strokeStyle = 'rgba(14, 30, 42, 0.76)';
+  ctx.lineWidth = 7.0;
+  ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.arc(w * 0.16, h * 0.54, h * 0.25, -Math.PI * 0.42, Math.PI * 0.44);
+  ctx.arc(w * 0.158, h * 0.54, h * 0.245, -Math.PI * 0.42, Math.PI * 0.44);
   ctx.stroke();
-  ctx.strokeStyle = 'rgba(220, 236, 244, 0.65)';
-  ctx.lineWidth = 3.2;
+  ctx.strokeStyle = 'rgba(218, 232, 238, 0.54)';
+  ctx.lineWidth = 2.6;
   ctx.beginPath();
-  ctx.arc(w * 0.155, h * 0.54, h * 0.246, -Math.PI * 0.4, Math.PI * 0.42);
+  ctx.arc(w * 0.153, h * 0.54, h * 0.24, -Math.PI * 0.4, Math.PI * 0.42);
   ctx.stroke();
-  // Preopercle curve
-  ctx.strokeStyle = 'rgba(24, 48, 62, 0.55)';
-  ctx.lineWidth = 4.2;
+  ctx.strokeStyle = 'rgba(22, 44, 58, 0.48)';
+  ctx.lineWidth = 3.8;
   ctx.beginPath();
-  ctx.arc(w * 0.12, h * 0.52, h * 0.2, -Math.PI * 0.28, Math.PI * 0.34);
+  ctx.arc(w * 0.118, h * 0.52, h * 0.195, -Math.PI * 0.28, Math.PI * 0.34);
   ctx.stroke();
   ctx.restore();
 
-  // Muscular mouth/jaw contour
-  ctx.strokeStyle = 'rgba(10, 20, 30, 0.88)';
-  ctx.lineWidth = 6.0;
+  // Nostril pit & muscular mouth/jaw line
+  ctx.fillStyle = 'rgba(14, 28, 38, 0.6)';
+  ctx.beginPath();
+  ctx.ellipse(ex - 42, ey - 10, 6.2, 3.2, -0.22, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(10, 20, 30, 0.85)';
+  ctx.lineWidth = 5.4;
+  ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.moveTo(w * 0.01, h * 0.59);
   ctx.quadraticCurveTo(w * 0.056, h * 0.615, w * 0.105, h * 0.64);
   ctx.stroke();
 
-  // Crisp lateral line curve
-  ctx.strokeStyle = 'rgba(32, 62, 78, 0.48)';
-  ctx.lineWidth = 3.2;
+  // Lateral line curve & subtle caudal peduncle keel shading
+  ctx.strokeStyle = 'rgba(32, 58, 74, 0.42)';
+  ctx.lineWidth = 2.8;
   ctx.beginPath();
   ctx.moveTo(w * 0.21, h * 0.4);
   ctx.bezierCurveTo(w * 0.36, h * 0.34, w * 0.5, h * 0.49, w * 0.83, h * 0.5);
   ctx.stroke();
 
-  // Crisp golden-rimmed glossy eye aligned to 3D eyeball dome
-  ctx.fillStyle = '#152530';
-  ctx.beginPath();
-  ctx.arc(ex, ey, 26, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#d8c57e';
-  ctx.beginPath();
-  ctx.arc(ex, ey, 22, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#081118';
-  ctx.beginPath();
-  ctx.arc(ex, ey, 14, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(235, 248, 255, 0.9)';
-  ctx.beginPath();
-  ctx.arc(ex - 4.5, ey - 4.5, 4.4, 0, Math.PI * 2);
-  ctx.fill();
+  const keelGrad = ctx.createLinearGradient(w * 0.72, 0, w * 0.83, 0);
+  keelGrad.addColorStop(0.0, 'rgba(22, 42, 56, 0)');
+  keelGrad.addColorStop(1.0, 'rgba(22, 42, 56, 0.34)');
+  ctx.fillStyle = keelGrad;
+  ctx.fillRect(w * 0.72, h * 0.45, w * 0.11, h * 0.1);
 
-  // Dark slate-edged lunate tail fin region
+  // Realistic golden-iris amberjack eye
+  drawRealisticEye(
+    ctx,
+    ex,
+    ey,
+    22,
+    '#7d6f3d',
+    '#c8b36b',
+    '#dbd09a',
+    7219,
+  );
+
+  // Dark slate-blue lunate tail fin region with branching rays
   const tailGrad = ctx.createLinearGradient(w * 0.82, 0, w, 0);
   tailGrad.addColorStop(0.0, '#446273');
   tailGrad.addColorStop(0.6, '#2a4252');
   tailGrad.addColorStop(1.0, '#162632');
   ctx.fillStyle = tailGrad;
   ctx.fillRect(w * 0.82, 0, w * 0.18, h);
-  drawFinRays(ctx, w, h, 'rgba(210, 232, 242, 0.24)', 2.4, 30);
+  drawBranchingFinRays(ctx, w, h, 'rgba(210, 230, 240, 0.22)', 2.2, 28);
+  drawBranchingFinRays(ctx, w, h, 'rgba(18, 34, 46, 0.32)', 1.0, 28);
 
-  // 2. Roughness map
+  // 2. Calibrated Roughness map (material.roughness = 1.0)
+  // Dorsal: 0.48-0.58 (122-148), flanks: 0.34-0.44 (87-112), fins: 0.68-0.80, eye: 0.08
   const { canvas: cRough, ctx: rCtx } = createCanvasPair(w, h);
   const rGrad = rCtx.createLinearGradient(0, 0, 0, h);
-  rGrad.addColorStop(0.0, '#6a6a6a');
-  rGrad.addColorStop(0.32, '#424242');
-  rGrad.addColorStop(0.62, '#2d2d2d');
-  rGrad.addColorStop(1.0, '#4a4a4a');
+  rGrad.addColorStop(0.0, '#929292'); // 0.57 dorsal
+  rGrad.addColorStop(0.28, '#7a7a7a'); // 0.48 upper shoulder
+  rGrad.addColorStop(0.54, '#5e5e5e'); // 0.37 satin flank
+  rGrad.addColorStop(0.82, '#6a6a6a'); // 0.42 lower flank
+  rGrad.addColorStop(1.0, '#7c7c7c'); // 0.49
   rCtx.fillStyle = rGrad;
   rCtx.fillRect(0, 0, w, h);
-  rCtx.fillStyle = '#9e9e9e';
+  drawBiologicalScales(rCtx, w, h, 11, 9.5, 'rough', 3319, 0.38, 0.165);
+  const finRough = rCtx.createLinearGradient(w * 0.82, 0, w, 0);
+  finRough.addColorStop(0, '#a6a6a6');
+  finRough.addColorStop(1, '#cccccc'); // 0.80
+  rCtx.fillStyle = finRough;
   rCtx.fillRect(w * 0.82, 0, w * 0.18, h);
-  rCtx.fillStyle = '#121212';
+  rCtx.fillStyle = '#141414'; // 0.08 cornea
   rCtx.beginPath();
   rCtx.arc(ex, ey, 22, 0, Math.PI * 2);
   rCtx.fill();
 
-  // 3. Height canvas -> Sobel tangent-space Normal map
+  // 3. Calibrated Metalness map (material.metalness = 1.0)
+  // Dorsal/head/fins: 0.04-0.10, satin silver-steel flank: 0.20-0.30, belly: 0.14-0.22
+  const { canvas: cMetal, ctx: mCtx } = createCanvasPair(w, h);
+  const mGrad = mCtx.createLinearGradient(0, 0, 0, h);
+  mGrad.addColorStop(0.0, '#101010'); // 0.06 dorsal
+  mGrad.addColorStop(0.26, '#1c1c1c'); // 0.11
+  mGrad.addColorStop(0.42, '#343434'); // 0.20
+  mGrad.addColorStop(0.6, '#484848'); // 0.28 satin flank
+  mGrad.addColorStop(0.84, '#303030'); // 0.19 belly
+  mGrad.addColorStop(1.0, '#222222'); // 0.13
+  mCtx.fillStyle = mGrad;
+  mCtx.fillRect(0, 0, w, h);
+  drawBiologicalScales(mCtx, w, h, 11, 9.5, 'metal', 3319, 0.3, 0.165);
+  mCtx.fillStyle = 'rgba(14, 14, 14, 0.52)';
+  mCtx.fillRect(0, 0, w * 0.12, h * 0.52);
+  mCtx.fillStyle = '#121212'; // 0.07 fins
+  mCtx.fillRect(w * 0.82, 0, w * 0.18, h);
+  mCtx.fillStyle = '#0a0a0a'; // 0.04 eye cornea
+  mCtx.beginPath();
+  mCtx.arc(ex, ey, 22, 0, Math.PI * 2);
+  mCtx.fill();
+
+  // 4. Refined Height canvas -> Sobel tangent-space Normal map
   const { canvas: cHeight, ctx: hCtx } = createCanvasPair(w, h);
   hCtx.fillStyle = '#808080';
   hCtx.fillRect(0, 0, w, h);
-  drawOverlappingScales(hCtx, w, h, 14, 12, 'height', 0.48);
+  drawBiologicalScales(hCtx, w, h, 11, 9.5, 'height', 3319, 0.42, 0.165);
 
-  // Operculum & lateral line grooves in heightmap
-  hCtx.strokeStyle = '#181818';
-  hCtx.lineWidth = 9;
+  hCtx.strokeStyle = '#242424';
+  hCtx.lineWidth = 7.5;
   hCtx.beginPath();
-  hCtx.arc(w * 0.16, h * 0.54, h * 0.25, -Math.PI * 0.42, Math.PI * 0.44);
+  hCtx.arc(w * 0.158, h * 0.54, h * 0.245, -Math.PI * 0.42, Math.PI * 0.44);
   hCtx.stroke();
-  hCtx.strokeStyle = '#484848';
-  hCtx.lineWidth = 5;
+  hCtx.strokeStyle = '#505050';
+  hCtx.lineWidth = 4.2;
   hCtx.beginPath();
-  hCtx.arc(w * 0.12, h * 0.52, h * 0.2, -Math.PI * 0.28, Math.PI * 0.34);
+  hCtx.arc(w * 0.118, h * 0.52, h * 0.195, -Math.PI * 0.28, Math.PI * 0.34);
   hCtx.stroke();
-  hCtx.strokeStyle = '#b8b8b8';
-  hCtx.lineWidth = 4;
+  hCtx.strokeStyle = '#a8a8a8';
+  hCtx.lineWidth = 3.2;
   hCtx.beginPath();
   hCtx.moveTo(w * 0.21, h * 0.4);
   hCtx.bezierCurveTo(w * 0.36, h * 0.34, w * 0.5, h * 0.49, w * 0.83, h * 0.5);
   hCtx.stroke();
-  drawFinRays(hCtx, w, h, 'rgba(225, 225, 225, 0.72)', 3.2, 30);
+  drawBranchingFinRays(hCtx, w, h, 'rgba(205, 205, 205, 0.65)', 2.6, 28);
 
   return {
     map: configureTexture(cColor, true),
     roughnessMap: configureTexture(cRough, false),
-    normalMap: buildNormalMapFromHeightCanvas(cHeight, 2.4),
+    metalnessMap: configureTexture(cMetal, false),
+    normalMap: buildNormalMapFromHeightCanvas(cHeight, 1.45),
   };
 }
 
@@ -1042,9 +1433,9 @@ function attachSwimShaderToPhysicalMaterial(
         float caustic = pow(clamp((ca * cb + cc * 0.6) * 0.5 + 0.35, 0.0, 1.0), 3.4);
         gl_FragColor.rgb += vec3(0.46, 0.86, 0.98) * caustic * upFacing * surfaceProx * 0.22 * uSunIntensity;
 
-        // Crisp underwater cyan-silver grazing edge sheen
-        float rim = pow(1.0 - max(dot(fishN, fishV), 0.0), 3.2);
-        gl_FragColor.rgb += vec3(0.32, 0.78, 0.94) * rim * (0.16 + 0.14 * upFacing) * uSunIntensity;
+        // Subtle natural underwater grazing edge sheen (preserves organic skin tone)
+        float rim = pow(1.0 - max(dot(fishN, fishV), 0.0), 3.4);
+        gl_FragColor.rgb += vec3(0.32, 0.76, 0.90) * rim * (0.11 + 0.09 * upFacing) * uSunIntensity;
 
         // Seamless optical underwater absorption & backdrop scattering (zero floating silhouettes!)
         gl_FragColor.rgb = applyUnderwaterScattering(
@@ -1099,46 +1490,35 @@ function createFishDepthMaterial(
 }
 
 export function createSardineAsset(): FishAssetBundle {
-  const eyeT = 0.092;
-  const eyeYOffsetFrac = 0.14;
+  const eyeT = 0.082;
+  const eyeYOffsetFrac = 0.12;
 
   const { geometry, halfLen } = buildFishGeometry({
-    length: 2.55,
-    lengthSegs: 28,
+    // Sleek elongated Japanese pilchard (Sardinops melanostictus): ~6.6:1 L/H, ~14.8:1 L/W
+    length: 3.1,
+    lengthSegs: 30,
     radialSegs: 20,
-    heightAt: (t) => {
-      if (t < 0.32) {
-        return Math.max(0.025, Math.sin((t / 0.32) * Math.PI * 0.5) * 0.31);
-      }
-      const k = (t - 0.32) / 0.68;
-      return Math.max(0.058, (1 - Math.pow(k, 1.42)) * 0.31 + 0.058);
-    },
-    widthAt: (t) => {
-      if (t < 0.28) {
-        return Math.max(0.02, Math.sin((t / 0.28) * Math.PI * 0.5) * 0.145);
-      }
-      const k = (t - 0.28) / 0.72;
-      return Math.max(0.028, (1 - Math.pow(k, 1.32)) * 0.145 + 0.028);
-    },
-    spineYAt: (t) => Math.sin(t * Math.PI) * 0.03,
-    tailLength: 0.68,
-    tailHalfSpan: 0.4,
-    tailForkDepth: 0.62,
-    dorsalStart: 0.37,
-    dorsalEnd: 0.56,
-    dorsalHeight: 0.25,
-    analStart: 0.66,
-    analEnd: 0.81,
-    analHeight: 0.13,
-    pectoralPos: 0.22,
-    pectoralLength: 0.46,
-    pectoralSpan: 0.28,
+    heightAt: (t) => smoothProfile(t, 0.018, 0.3, 0.235, 0.044, 0.85, 1.48),
+    widthAt: (t) => smoothProfile(t, 0.014, 0.27, 0.105, 0.021, 0.85, 1.38),
+    spineYAt: (t) => Math.sin(t * Math.PI) * 0.022 - t * 0.008,
+    tailLength: 0.72,
+    tailHalfSpan: 0.35,
+    tailForkDepth: 0.64,
+    dorsalStart: 0.38,
+    dorsalEnd: 0.54,
+    dorsalHeight: 0.19,
+    analStart: 0.68,
+    analEnd: 0.82,
+    analHeight: 0.1,
+    pectoralPos: 0.21,
+    pectoralLength: 0.44,
+    pectoralSpan: 0.22,
     pelvicPos: 0.44,
-    pelvicLength: 0.22,
-    pelvicHeight: 0.13,
+    pelvicLength: 0.2,
+    pelvicHeight: 0.1,
     eyeT,
     eyeYOffsetFrac,
-    eyeRadius: 0.068,
+    eyeRadius: 0.056,
   });
 
   const eyeU = 0.02 + eyeT * 0.8;
@@ -1147,28 +1527,33 @@ export function createSardineAsset(): FishAssetBundle {
 
   const uniforms: FishSwimUniforms = {
     uTime: { value: 0 },
-    uSwimAmp: { value: 0.3 },
-    uTurnAmp: { value: 0.48 },
-    uWaveNum: { value: 4.6 },
+    uSwimAmp: { value: 0.32 },
+    uTurnAmp: { value: 0.5 },
+    uWaveNum: { value: 4.8 },
     uHalfLen: { value: halfLen },
     uSunIntensity: { value: 1.15 },
     uClarity: { value: 0.65 },
     uFogDensity: { value: 0.0135 },
   };
 
+  // roughness=1.0 & metalness=1.0 so roughnessMap / metalnessMap carry exact calibrated PBR values
   const material = new THREE.MeshPhysicalMaterial({
     map: textures.map,
     roughnessMap: textures.roughnessMap,
+    metalnessMap: textures.metalnessMap,
     normalMap: textures.normalMap,
-    normalScale: new THREE.Vector2(0.45, 0.45),
-    metalness: 0.82,
-    roughness: 0.24,
-    clearcoat: 0.55,
-    clearcoatRoughness: 0.14,
-    envMapIntensity: 1.75,
+    normalScale: new THREE.Vector2(0.28, 0.28),
+    metalness: 1.0,
+    roughness: 1.0,
+    clearcoat: 0.34,
+    clearcoatRoughness: 0.22,
+    iridescence: 0.38,
+    iridescenceIOR: 1.38,
+    iridescenceThicknessRange: [180, 420],
+    envMapIntensity: 1.05,
   });
-  attachSwimShaderToPhysicalMaterial(material, uniforms, 'sardine-phys-v2');
-  const depthMaterial = createFishDepthMaterial(uniforms, 'sardine-depth-v2');
+  attachSwimShaderToPhysicalMaterial(material, uniforms, 'sardine-phys-v3');
+  const depthMaterial = createFishDepthMaterial(uniforms, 'sardine-depth-v3');
 
   return {
     geometry,
@@ -1181,6 +1566,7 @@ export function createSardineAsset(): FishAssetBundle {
       depthMaterial.dispose();
       textures.map.dispose();
       textures.roughnessMap.dispose();
+      textures.metalnessMap.dispose();
       textures.normalMap.dispose();
     },
   };
@@ -1191,24 +1577,12 @@ export function createKampachiAsset(): FishAssetBundle {
   const eyeYOffsetFrac = 0.14;
 
   const { geometry, halfLen } = buildFishGeometry({
+    // Muscular greater amberjack (Seriola dumerili) with seamless C0-continuous profile
     length: 9.2,
     lengthSegs: 40,
     radialSegs: 28,
-    heightAt: (t) => {
-      // Muscular torpedo with smooth arched forehead sloping to pointed snout
-      if (t < 0.36) {
-        return Math.max(0.15, Math.sin((t / 0.36) * Math.PI * 0.5) * 1.62);
-      }
-      const k = (t - 0.36) / 0.64;
-      return Math.max(0.25, (1 - Math.pow(k, 1.38)) * 1.62 + 0.25);
-    },
-    widthAt: (t) => {
-      if (t < 0.32) {
-        return Math.max(0.1, Math.sin((t / 0.32) * Math.PI * 0.5) * 0.84);
-      }
-      const k = (t - 0.32) / 0.68;
-      return Math.max(0.14, (1 - Math.pow(k, 1.34)) * 0.84 + 0.14);
-    },
+    heightAt: (t) => smoothProfile(t, 0.14, 0.36, 1.56, 0.24, 0.88, 1.4),
+    widthAt: (t) => smoothProfile(t, 0.09, 0.32, 0.8, 0.14, 0.88, 1.34),
     spineYAt: (t) => Math.sin(t * Math.PI) * 0.14 - t * 0.05,
     tailLength: 2.55,
     tailHalfSpan: 2.18,
@@ -1246,19 +1620,24 @@ export function createKampachiAsset(): FishAssetBundle {
     uFogDensity: { value: 0.0135 },
   };
 
+  // roughness=1.0 & metalness=1.0 so roughnessMap / metalnessMap carry exact calibrated PBR values
   const material = new THREE.MeshPhysicalMaterial({
     map: textures.map,
     roughnessMap: textures.roughnessMap,
+    metalnessMap: textures.metalnessMap,
     normalMap: textures.normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-    metalness: 0.62,
-    roughness: 0.3,
-    clearcoat: 0.48,
-    clearcoatRoughness: 0.18,
-    envMapIntensity: 1.55,
+    normalScale: new THREE.Vector2(0.34, 0.34),
+    metalness: 1.0,
+    roughness: 1.0,
+    clearcoat: 0.28,
+    clearcoatRoughness: 0.26,
+    iridescence: 0.22,
+    iridescenceIOR: 1.36,
+    iridescenceThicknessRange: [200, 380],
+    envMapIntensity: 0.98,
   });
-  attachSwimShaderToPhysicalMaterial(material, uniforms, 'kampachi-phys-v2');
-  const depthMaterial = createFishDepthMaterial(uniforms, 'kampachi-depth-v2');
+  attachSwimShaderToPhysicalMaterial(material, uniforms, 'kampachi-phys-v3');
+  const depthMaterial = createFishDepthMaterial(uniforms, 'kampachi-depth-v3');
 
   return {
     geometry,
@@ -1271,6 +1650,7 @@ export function createKampachiAsset(): FishAssetBundle {
       depthMaterial.dispose();
       textures.map.dispose();
       textures.roughnessMap.dispose();
+      textures.metalnessMap.dispose();
       textures.normalMap.dispose();
     },
   };
