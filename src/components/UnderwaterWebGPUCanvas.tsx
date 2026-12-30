@@ -123,6 +123,20 @@ export default function UnderwaterWebGPUCanvas({
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.12;
 
+      const gpuDevice = (
+        renderer.backend as unknown as { device?: GPUDevice }
+      )?.device;
+      const reportedErrors = new Set<string>();
+      const onUncapturedError = (ev: Event) => {
+        const msg =
+          (ev as unknown as { error?: { message?: string } })?.error?.message ??
+          'Unknown WebGPU validation error';
+        if (reportedErrors.has(msg)) return;
+        reportedErrors.add(msg);
+        console.error('[WebGPU uncapturederror]', msg);
+      };
+      gpuDevice?.addEventListener('uncapturederror', onUncapturedError);
+
       const initialW = Math.max(container.clientWidth, 1);
       const initialH = Math.max(container.clientHeight, 1);
       const initialDpr = Math.min(Math.max(graphicsRef.current.dpr, 0.5), 2.5);
@@ -420,6 +434,7 @@ export default function UnderwaterWebGPUCanvas({
         cleanup = () => {
           cancelAnimationFrame(rafId);
           resizeObserver?.disconnect();
+          gpuDevice?.removeEventListener('uncapturederror', onUncapturedError);
           controls.dispose();
           environment.dispose();
           scene.remove(sardineBundle.mesh, kampachiBundle.mesh);

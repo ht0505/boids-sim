@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import {
   StorageBufferAttribute,
-  StorageInstancedBufferAttribute,
   type ComputeNode,
 } from 'three/webgpu';
 import {
@@ -28,10 +27,15 @@ import {
   storage,
   uint,
   uniform,
+  uniformArray,
   vec3,
   vec4,
 } from 'three/tsl';
-import { MAX_BOIDS_WEBGPU, MAX_PREDATORS, WORLD_BOUNDS } from '../../constants/presets';
+import {
+  MAX_BOIDS_WEBGPU,
+  MAX_PREDATORS,
+  WORLD_BOUNDS,
+} from '../../constants/presets';
 import type { BehaviorParams, Vec3 } from '../../types/simulation';
 
 // Fixed-bucket 3D spatial hash grid for O(N) scaling up to 100,000 boids
@@ -39,7 +43,7 @@ const GRID_X = 24;
 const GRID_Y = 14;
 const GRID_Z = 24;
 const GRID_CELLS = GRID_X * GRID_Y * GRID_Z; // 8,064 cells
-const CELL_CAP = 32; // Max stored indices per cell (reads up to 4 per cell for speed)
+const CELL_CAP = 32;
 const GRID_MIN_X = -52;
 const GRID_MIN_Y = -30;
 const GRID_MIN_Z = -52;
@@ -47,6 +51,16 @@ const GRID_SIZE_X = 104;
 const GRID_SIZE_Y = 60;
 const GRID_SIZE_Z = 104;
 const WORKGROUP_SIZE = 64;
+
+/**
+ * Interleaved vec4 stride per boid:
+ *   offset + 0: (x, y, z, scale)
+ *   offset + 1: (vx, vy, vz, bank)
+ *   offset + 2: (swimPhase, swimAmp, turnBend, cadence)
+ * Packing into ONE buffer keeps total compute storage buffers at 4
+ * (half of WebGPU's guaranteed portable limit of 8 per stage).
+ */
+export const BOID_STRIDE = 3;
 
 export interface PredatorState {
   posX: Float32Array;
@@ -65,9 +79,7 @@ export interface PredatorState {
 
 export interface WebGPUBoidsCompute {
   maxBoids: number;
-  posNode: ReturnType<typeof storage>;
-  velNode: ReturnType<typeof storage>;
-  stateNode: ReturnType<typeof storage>;
+  boidDataNode: ReturnType<typeof storage>;
   computePasses: ComputeNode[];
   predators: PredatorState;
   schoolCenter: Vec3;
@@ -83,18 +95,13 @@ function clampJs(v: number, minV: number, maxV: number): number {
   return v < minV ? minV : v > maxV ? maxV : v;
 }
 
-function initBoidBuffers(
-  posData: Float32Array,
-  velData: Float32Array,
-  stateData: Float32Array,
-  count: number,
-): void {
+function initBoidBuffer(data: Float32Array, count: number): void {
   const cx = 2;
   const cy = WORLD_BOUNDS.centerY + 0.5;
   const cz = 0;
 
   for (let i = 0; i < count; i++) {
-    const i4 = i * 4;
+    const b = i * BOID_STRIDE * 4;
     const angle = Math.random() * Math.PI * 2;
     const radialBand = Math.sqrt(Math.random());
     const radius = 8.5 + radialBand * 19.5;
@@ -110,20 +117,23 @@ function initBoidBuffers(
     const ty = Math.cos(angle * 1.1) * 0.14 + (Math.random() - 0.5) * 0.16;
     const invLen = 1 / Math.hypot(tx, ty, tz);
 
-    posData[i4] = x;
-    posData[i4 + 1] = y;
-    posData[i4 + 2] = z;
-    posData[i4 + 3] = 0.78 + Math.random() * 0.36; // scale
+    // +0: (x, y, z, scale)
+    data[b] = x;
+    data[b + 1] = y;
+    data[b + 2] = z;
+    data[b + 3] = 0.78 + Math.random() * 0.36;
 
-    velData[i4] = tx * invLen * speed;
-    velData[i4 + 1] = ty * invLen * speed;
-    velData[i4 + 2] = tz * invLen * speed;
-    velData[i4 + 3] = 0; // bank
+    // +1: (vx, vy, vz, bank)
+    data[b + 4] = tx * invLen * speed;
+    data[b + 5] = ty * invLen * speed;
+    data[b + 6] = tz * invLen * speed;
+    data[b + 7] = 0;
 
-    stateData[i4] = Math.random() * Math.PI * 2; // swimPhase
-    stateData[i4 + 1] = 0.88 + Math.random() * 0.24; // swimAmp
-    stateData[i4 + 2] = 0; // turnBend
-    stateData[i4 + 3] = 0.84 + Math.random() * 0.34; // cadence
+    // +2: (swimPhase, swimAmp, turnBend, cadence)
+    data[b + 8] = Math.random() * Math.PI * 2;
+    data[b + 9] = 0.88 + Math.random() * 0.24;
+    data[b + 10] = 0;
+    data[b + 11] = 0.84 + Math.random() * 0.34;
   }
 }
 
@@ -132,43 +142,28 @@ export function createWebGPUBoidsCompute(
   initialPredatorCount: number,
 ): WebGPUBoidsCompute {
   const maxBoids = MAX_BOIDS_WEBGPU;
+  const totalVec4 = maxBoids * BOID_STRIDE;
   let activeCount = clampJs(Math.round(initialCount), 50, maxBoids);
   let elapsed = 0;
 
-  // Double-buffered vec4 storage attributes (100k boids = ~4.8MB total)
-  const posData = new Float32Array(maxBoids * 4);
-  const velData = new Float32Array(maxBoids * 4);
-  const stateData = new Float32Array(maxBoids * 4);
-  initBoidBuffers(posData, velData, stateData, maxBoids);
+  // Double-buffered interleaved vec4 storage buffers (only 2 buffers!)
+  const boidData = new Float32Array(totalVec4 * 4);
+  initBoidBuffer(boidData, maxBoids);
 
-  const posAttr = new StorageInstancedBufferAttribute(posData, 4);
-  const nextPosAttr = new StorageInstancedBufferAttribute(
-    new Float32Array(posData),
-    4,
-  );
-  const velAttr = new StorageInstancedBufferAttribute(velData, 4);
-  const nextVelAttr = new StorageInstancedBufferAttribute(
-    new Float32Array(velData),
-    4,
-  );
-  const stateAttr = new StorageInstancedBufferAttribute(stateData, 4);
-  const nextStateAttr = new StorageInstancedBufferAttribute(
-    new Float32Array(stateData),
+  const boidAttr = new StorageBufferAttribute(boidData, 4);
+  const nextBoidAttr = new StorageBufferAttribute(
+    new Float32Array(boidData),
     4,
   );
 
-  const posNode = storage(posAttr, 'vec4', maxBoids);
-  const nextPosNode = storage(nextPosAttr, 'vec4', maxBoids);
-  const velNode = storage(velAttr, 'vec4', maxBoids);
-  const nextVelNode = storage(nextVelAttr, 'vec4', maxBoids);
-  const stateNode = storage(stateAttr, 'vec4', maxBoids);
-  const nextStateNode = storage(nextStateAttr, 'vec4', maxBoids);
+  const boidDataNode = storage(boidAttr, 'vec4', totalVec4);
+  const nextBoidDataNode = storage(nextBoidAttr, 'vec4', totalVec4);
 
-  // Spatial grid storage arrays (atomic counters + fixed index buckets)
+  // Spatial grid storage arrays (2 buffers -> total 4 storage buffers in compute stage!)
   const cellCount = instancedArray(GRID_CELLS, 'uint').toAtomic();
   const cellIndices = instancedArray(GRID_CELLS * CELL_CAP, 'uint');
 
-  // Predators (max 10 Kampachi simulated smoothly on CPU and uploaded to GPU)
+  // Predators (max 10 Kampachi packed in uniformArray -> 0 storage buffer slots!)
   const predators: PredatorState = {
     posX: new Float32Array(MAX_PREDATORS),
     posY: new Float32Array(MAX_PREDATORS),
@@ -184,12 +179,16 @@ export function createWebGPUBoidsCompute(
     count: clampJs(Math.round(initialPredatorCount), 0, MAX_PREDATORS),
   };
 
-  const predPosData = new Float32Array(MAX_PREDATORS * 4);
-  const predVelData = new Float32Array(MAX_PREDATORS * 4);
-  const predPosAttr = new StorageBufferAttribute(predPosData, 4);
-  const predVelAttr = new StorageBufferAttribute(predVelData, 4);
-  const predPosNode = storage(predPosAttr, 'vec4', MAX_PREDATORS).toReadOnly();
-  const predVelNode = storage(predVelAttr, 'vec4', MAX_PREDATORS).toReadOnly();
+  const predPosUniforms = Array.from(
+    { length: MAX_PREDATORS },
+    () => new THREE.Vector4(),
+  );
+  const predVelUniforms = Array.from(
+    { length: MAX_PREDATORS },
+    () => new THREE.Vector4(),
+  );
+  const predPosArray = uniformArray(predPosUniforms);
+  const predVelArray = uniformArray(predVelUniforms);
 
   const schoolCenter: Vec3 = { x: 2, y: WORLD_BOUNDS.centerY + 0.5, z: 0 };
 
@@ -221,11 +220,22 @@ export function createWebGPUBoidsCompute(
       predators.swimPhase[p] = Math.random() * Math.PI * 2;
       predators.swimAmp[p] = 0.95;
       predators.turnBend[p] = 0;
+      predPosUniforms[p].set(
+        predators.posX[p],
+        predators.posY[p],
+        predators.posZ[p],
+        1,
+      );
+      predVelUniforms[p].set(
+        predators.velX[p],
+        predators.velY[p],
+        predators.velZ[p],
+        predators.scale[p],
+      );
     }
   };
   resetPredators();
 
-  // Simulation uniforms
   const uDt = uniform(0.016);
   const uTime = uniform(0);
   const uActiveCount = uniform(activeCount);
@@ -240,51 +250,37 @@ export function createWebGPUBoidsCompute(
     new THREE.Vector3(schoolCenter.x, schoolCenter.y, schoolCenter.z),
   );
 
-  // Helper: map world pos to flattened spatial cell index
   const worldToCell = (p: ReturnType<typeof vec3>) => {
     const gx = clamp(
-      int(
-        floor(
-          p.x.sub(GRID_MIN_X).div(GRID_SIZE_X).mul(float(GRID_X)),
-        ),
-      ),
+      int(floor(p.x.sub(GRID_MIN_X).div(GRID_SIZE_X).mul(float(GRID_X)))),
       0,
       GRID_X - 1,
     );
     const gy = clamp(
-      int(
-        floor(
-          p.y.sub(GRID_MIN_Y).div(GRID_SIZE_Y).mul(float(GRID_Y)),
-        ),
-      ),
+      int(floor(p.y.sub(GRID_MIN_Y).div(GRID_SIZE_Y).mul(float(GRID_Y)))),
       0,
       GRID_Y - 1,
     );
     const gz = clamp(
-      int(
-        floor(
-          p.z.sub(GRID_MIN_Z).div(GRID_SIZE_Z).mul(float(GRID_Z)),
-        ),
-      ),
+      int(floor(p.z.sub(GRID_MIN_Z).div(GRID_SIZE_Z).mul(float(GRID_Z)))),
       0,
       GRID_Z - 1,
     );
     return { gx, gy, gz };
   };
 
-  // Pass 1: Clear spatial grid atomic counters
+  // Pass 1: Clear spatial grid atomic counters (1 storage buffer)
   const clearGrid = Fn(() => {
     atomicStore(cellCount.element(instanceIndex), uint(0));
   })().compute(GRID_CELLS, [WORKGROUP_SIZE]);
 
-  // Pass 2: Populate fixed-capacity buckets atomically (storeNode out-param required in r174)
+  // Pass 2: Populate spatial grid buckets (3 storage buffers)
   const buildGrid = Fn(() => {
     If(instanceIndex.lessThan(uint(uActiveCount)), () => {
-      const p = posNode.element(instanceIndex).xyz;
+      const base = uint(instanceIndex).mul(uint(BOID_STRIDE));
+      const p = boidDataNode.element(base).xyz;
       const { gx, gy, gz } = worldToCell(p);
-      const cellId = uint(
-        gx.add(gz.mul(GRID_X)).add(gy.mul(GRID_X * GRID_Z)),
-      );
+      const cellId = uint(gx.add(gz.mul(GRID_X)).add(gy.mul(GRID_X * GRID_Z)));
       const slot = uint(0).toVar();
       atomicAdd(cellCount.element(cellId), uint(1), slot);
       If(slot.lessThan(uint(CELL_CAP)), () => {
@@ -295,12 +291,13 @@ export function createWebGPUBoidsCompute(
     });
   })().compute(activeCount, [WORKGROUP_SIZE]);
 
-  // Pass 3: Parallel Boids steering + integration (writes into double buffer)
+  // Pass 3: Parallel Boids steering + integration (ONLY 4 storage buffers!)
   const updateBoids = Fn(() => {
     If(instanceIndex.lessThan(uint(uActiveCount)), () => {
-      const posScale = posNode.element(instanceIndex);
-      const velBank = velNode.element(instanceIndex);
-      const st = stateNode.element(instanceIndex);
+      const base = uint(instanceIndex).mul(uint(BOID_STRIDE));
+      const posScale = boidDataNode.element(base);
+      const velBank = boidDataNode.element(base.add(uint(1)));
+      const st = boidDataNode.element(base.add(uint(2)));
 
       const p = posScale.xyz;
       const myScale = posScale.w;
@@ -328,7 +325,6 @@ export function createWebGPUBoidsCompute(
       const cohSum = vec3(0, 0, 0).toVar();
       const neiCnt = float(0).toVar();
 
-      // Single 2-param Loop(27, 4) produces distinct `i` and `j` vars in WGSL (no shadowing!)
       Loop(27, 4, ({ i, j }) => {
         const ii = int(i);
         const ox = ii.modInt(3).sub(1);
@@ -339,9 +335,7 @@ export function createWebGPUBoidsCompute(
         const ny = clamp(gy.add(oy), 0, GRID_Y - 1);
         const nz = clamp(gz.add(oz), 0, GRID_Z - 1);
 
-        const cid = uint(
-          nx.add(nz.mul(GRID_X)).add(ny.mul(GRID_X * GRID_Z)),
-        );
+        const cid = uint(nx.add(nz.mul(GRID_X)).add(ny.mul(GRID_X * GRID_Z)));
         const cellCnt = uint(0).toVar();
         atomicLoad(cellCount.element(cid), cellCnt);
         const cnt = min(cellCnt, uint(4));
@@ -350,8 +344,9 @@ export function createWebGPUBoidsCompute(
           const baseSlot = cid.mul(uint(CELL_CAP));
           const neighborIdx = cellIndices.element(baseSlot.add(uint(j)));
           If(neighborIdx.notEqual(uint(instanceIndex)), () => {
-            const otherP = posNode.element(neighborIdx).xyz;
-            const otherV = velNode.element(neighborIdx).xyz;
+            const nBase = neighborIdx.mul(uint(BOID_STRIDE));
+            const otherP = boidDataNode.element(nBase).xyz;
+            const otherV = boidDataNode.element(nBase.add(uint(1))).xyz;
             const diff = p.sub(otherP);
             const dSq = dot(diff, diff);
 
@@ -386,9 +381,7 @@ export function createWebGPUBoidsCompute(
       const force = vec3(0, 0, 0).toVar();
 
       If(sepCnt.greaterThan(0.0), () => {
-        force.addAssign(
-          sepSum.div(sepCnt).mul(uSeparation).mul(13.0),
-        );
+        force.addAssign(sepSum.div(sepCnt).mul(uSeparation).mul(13.0));
       });
 
       If(neiCnt.greaterThan(0.0), () => {
@@ -399,12 +392,16 @@ export function createWebGPUBoidsCompute(
         force.addAssign(toC.div(cLen).mul(uCohesion).mul(10.5));
       });
 
-      // Gentle toroidal vortex swirl keeps Bait Ball cinematic at 100k scale
+      // Toroidal vortex swirl keeps Bait Ball cohesive & dynamic at 100k scale
       const swirlStrength = clamp(uCohesion.mul(3.6), 0.0, 8.6);
       const rel = p.sub(uCenter);
       const hDist = max(length(vec3(rel.x, float(0), rel.z)), 0.1);
       const pull = max(hDist.sub(20.0), 0.0).mul(0.45);
-      const tangent = vec3(rel.z.div(hDist), float(0), rel.x.negate().div(hDist));
+      const tangent = vec3(
+        rel.z.div(hDist),
+        float(0),
+        rel.x.negate().div(hDist),
+      );
       const radial = vec3(rel.x.div(hDist), float(0), rel.z.div(hDist));
       force.addAssign(
         tangent
@@ -413,14 +410,14 @@ export function createWebGPUBoidsCompute(
           .add(vec3(float(0), rel.y.mul(-0.26).mul(uCohesion), float(0))),
       );
 
-      // Predator avoidance (fountain/lateral peel around all active Kampachi)
+      // Predator avoidance via uniformArray (0 storage buffer overhead!)
       const maxEvade = float(0).toVar();
       const dangerR = float(15.0);
       const dangerRSq = dangerR.mul(dangerR);
       Loop(MAX_PREDATORS, ({ i }) => {
         If(uint(i).lessThan(uint(uPredCount)), () => {
-          const pp = predPosNode.element(uint(i)).xyz;
-          const pv = predVelNode.element(uint(i)).xyz;
+          const pp = predPosArray.element(i).xyz;
+          const pv = predVelArray.element(i).xyz;
           const d = p.sub(pp);
           const dSq = dot(d, d);
           If(dSq.lessThan(dangerRSq).and(dSq.greaterThan(0.0001)), () => {
@@ -428,7 +425,11 @@ export function createWebGPUBoidsCompute(
             const urgency = float(1.0).sub(dist.div(dangerR));
             const invD = float(1.0).div(dist);
             const crossY = d.x.mul(pv.z).sub(d.z.mul(pv.x));
-            const latSign = select(crossY.greaterThanEqual(0.0), float(1.0), float(-1.0));
+            const latSign = select(
+              crossY.greaterThanEqual(0.0),
+              float(1.0),
+              float(-1.0),
+            );
             const lat = normalize(
               vec3(pv.z.negate().mul(latSign), float(0), pv.x.mul(latSign)).add(
                 vec3(0.0001, 0, 0.0001),
@@ -460,11 +461,14 @@ export function createWebGPUBoidsCompute(
         const over = normDist.sub(0.72);
         const push = over.mul(over).mul(82.0).div(normDist);
         force.subAssign(
-          vec3(nBound.x.mul(push), nBound.y.mul(push).mul(1.45), nBound.z.mul(push)),
+          vec3(
+            nBound.x.mul(push),
+            nBound.y.mul(push).mul(1.45),
+            nBound.z.mul(push),
+          ),
         );
       });
 
-      // Clamp steering acceleration
       const allowedForce = float(20.0)
         .add(uMaxSpeed.mul(1.15))
         .mul(float(1.0).add(maxEvade.mul(1.55)));
@@ -476,7 +480,7 @@ export function createWebGPUBoidsCompute(
       // Integrate velocity with natural pitch damping
       const nextV = v.add(force.mul(uDt)).toVar();
       const hSpeed = max(length(vec3(nextV.x, float(0), nextV.z)), 0.001);
-      const maxVy = hSpeed.mul(0.446); // tan(0.42 rad)
+      const maxVy = hSpeed.mul(0.446);
       const clampedVy = clamp(nextV.y, maxVy.negate(), maxVy);
       nextV.y.assign(v.y.add(clampedVy.sub(v.y).mul(min(uDt.mul(7.5), 1.0))));
 
@@ -495,10 +499,12 @@ export function createWebGPUBoidsCompute(
         p.z.add(nextV.z.mul(uDt)),
       );
 
-      // Smooth bank roll & lateral spine bend from horizontal turning rate
       const oldH = max(length(vec3(v.x, float(0), v.z)), 0.001);
       const newH = max(length(vec3(nextV.x, float(0), nextV.z)), 0.001);
-      const sinTurn = v.x.mul(nextV.z).sub(v.z.mul(nextV.x)).div(oldH.mul(newH));
+      const sinTurn = v.x
+        .mul(nextV.z)
+        .sub(v.z.mul(nextV.x))
+        .div(oldH.mul(newH));
       const angRate = sinTurn.div(max(uDt, 0.001));
       const nextBank = oldBank.add(
         clamp(angRate.mul(0.22), -0.52, 0.52)
@@ -513,19 +519,20 @@ export function createWebGPUBoidsCompute(
 
       const speedNorm = clamp(length(nextV).div(16.0), 0.35, 1.65);
       const glideWave = float(0.82).add(
-        sin(uTime.mul(2.1).mul(cadence).add(float(instanceIndex).mul(0.73))).mul(
-          0.18,
-        ),
+        sin(
+          uTime.mul(2.1).mul(cadence).add(float(instanceIndex).mul(0.73)),
+        ).mul(0.18),
       );
       const freq = float(8.8)
         .add(speedNorm.mul(4.4))
         .add(maxEvade.mul(6.5))
         .mul(cadence);
-      const nextPhase = oldPhase
-        .add(uDt.mul(freq))
-        .mod(Math.PI * 2);
+      const nextPhase = oldPhase.add(uDt.mul(freq)).mod(Math.PI * 2);
       const targetAmp = clamp(
-        float(0.68).add(speedNorm.mul(0.34)).mul(glideWave).add(maxEvade.mul(0.52)),
+        float(0.68)
+          .add(speedNorm.mul(0.34))
+          .mul(glideWave)
+          .add(maxEvade.mul(0.52)),
         0.48,
         1.75,
       );
@@ -533,22 +540,25 @@ export function createWebGPUBoidsCompute(
         targetAmp.sub(oldAmp).mul(min(uDt.mul(6.0), 1.0)),
       );
 
-      nextPosNode.element(instanceIndex).assign(vec4(nextP, myScale));
-      nextVelNode.element(instanceIndex).assign(vec4(nextV, nextBank));
-      nextStateNode
-        .element(instanceIndex)
+      nextBoidDataNode.element(base).assign(vec4(nextP, myScale));
+      nextBoidDataNode.element(base.add(uint(1))).assign(vec4(nextV, nextBank));
+      nextBoidDataNode
+        .element(base.add(uint(2)))
         .assign(vec4(nextPhase, nextAmp, nextBend, cadence));
     });
   })().compute(activeCount, [WORKGROUP_SIZE]);
 
-  // Pass 4: Copy double buffers back for rendering & next tick
+  // Pass 4: Copy double buffer back (2 storage buffers)
   const applyState = Fn(() => {
     If(instanceIndex.lessThan(uint(uActiveCount)), () => {
-      posNode.element(instanceIndex).assign(nextPosNode.element(instanceIndex));
-      velNode.element(instanceIndex).assign(nextVelNode.element(instanceIndex));
-      stateNode
-        .element(instanceIndex)
-        .assign(nextStateNode.element(instanceIndex));
+      const base = uint(instanceIndex).mul(uint(BOID_STRIDE));
+      boidDataNode.element(base).assign(nextBoidDataNode.element(base));
+      boidDataNode
+        .element(base.add(uint(1)))
+        .assign(nextBoidDataNode.element(base.add(uint(1))));
+      boidDataNode
+        .element(base.add(uint(2)))
+        .assign(nextBoidDataNode.element(base.add(uint(2))));
     });
   })().compute(activeCount, [WORKGROUP_SIZE]);
 
@@ -583,13 +593,12 @@ export function createWebGPUBoidsCompute(
     predators.count = clampJs(Math.round(predatorCount), 0, MAX_PREDATORS);
     uPredCount.value = predators.count;
 
-    // Gentle living drift of school center for Follow School & toroidal swirl
     schoolCenter.x = 2.0 + Math.sin(elapsed * 0.14) * 3.5;
-    schoolCenter.y = WORLD_BOUNDS.centerY + 0.5 + Math.cos(elapsed * 0.18) * 2.2;
+    schoolCenter.y =
+      WORLD_BOUNDS.centerY + 0.5 + Math.cos(elapsed * 0.18) * 2.2;
     schoolCenter.z = Math.sin(elapsed * 0.11) * 3.0;
     uCenter.value.set(schoolCenter.x, schoolCenter.y, schoolCenter.z);
 
-    // Update Kampachi predators with stalk -> strike -> glide hunting cycles
     const pCount = predators.count;
     for (let p = 0; p < pCount; p++) {
       const px = predators.posX[p];
@@ -622,7 +631,6 @@ export function createWebGPUBoidsCompute(
         fz += (toTz / tDist) * gain;
       }
 
-      // Predator separation (scaled for half-size Kampachi)
       for (let q = 0; q < pCount; q++) {
         if (q === p) continue;
         const dx = px - predators.posX[q];
@@ -677,25 +685,25 @@ export function createWebGPUBoidsCompute(
         (clampJs(-angRate * 0.36, -1.0, 1.0) - predators.turnBend[p]) *
         Math.min(1, dt * 5.5);
       predators.swimPhase[p] =
-        (predators.swimPhase[p] + dt * (4.2 + isStriking * 3.8)) % (Math.PI * 2);
+        (predators.swimPhase[p] + dt * (4.2 + isStriking * 3.8)) %
+        (Math.PI * 2);
       predators.swimAmp[p] +=
         (0.72 + isStriking * 0.65 - predators.swimAmp[p]) *
         Math.min(1, dt * 3.8);
 
-      const p4 = p * 4;
-      predPosData[p4] = predators.posX[p];
-      predPosData[p4 + 1] = predators.posY[p];
-      predPosData[p4 + 2] = predators.posZ[p];
-      predPosData[p4 + 3] = 1;
-
-      predVelData[p4] = predators.velX[p];
-      predVelData[p4 + 1] = predators.velY[p];
-      predVelData[p4 + 2] = predators.velZ[p];
-      predVelData[p4 + 3] = predators.scale[p];
+      predPosUniforms[p].set(
+        predators.posX[p],
+        predators.posY[p],
+        predators.posZ[p],
+        1,
+      );
+      predVelUniforms[p].set(
+        predators.velX[p],
+        predators.velY[p],
+        predators.velZ[p],
+        predators.scale[p],
+      );
     }
-
-    predPosAttr.needsUpdate = true;
-    predVelAttr.needsUpdate = true;
   };
 
   const syncUniforms = (dt: number, params: BehaviorParams) => {
@@ -711,16 +719,10 @@ export function createWebGPUBoidsCompute(
 
   const reset = () => {
     elapsed = 0;
-    initBoidBuffers(posData, velData, stateData, maxBoids);
-    (nextPosAttr.array as Float32Array).set(posData);
-    (nextVelAttr.array as Float32Array).set(velData);
-    (nextStateAttr.array as Float32Array).set(stateData);
-    posAttr.needsUpdate = true;
-    nextPosAttr.needsUpdate = true;
-    velAttr.needsUpdate = true;
-    nextVelAttr.needsUpdate = true;
-    stateAttr.needsUpdate = true;
-    nextStateAttr.needsUpdate = true;
+    initBoidBuffer(boidData, maxBoids);
+    (nextBoidAttr.array as Float32Array).set(boidData);
+    boidAttr.needsUpdate = true;
+    nextBoidAttr.needsUpdate = true;
     resetPredators();
   };
 
@@ -730,9 +732,7 @@ export function createWebGPUBoidsCompute(
 
   return {
     maxBoids,
-    posNode,
-    velNode,
-    stateNode,
+    boidDataNode,
     computePasses,
     predators,
     schoolCenter,

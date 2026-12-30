@@ -24,6 +24,7 @@ import {
   pow,
   sin,
   smoothstep,
+  uint,
   vec3,
 } from 'three/tsl';
 import { MAX_PREDATORS } from '../../constants/presets';
@@ -31,7 +32,7 @@ import {
   createKampachiGeometryAndTextures,
   createSardineGeometryAndTextures,
 } from '../fishGeometry';
-import type { WebGPUBoidsCompute } from './boidsCompute';
+import { BOID_STRIDE, type WebGPUBoidsCompute } from './boidsCompute';
 import type { WebGPUOpticsUniforms } from './environmentWebGPU';
 
 export interface WebGPUFishBundle {
@@ -116,11 +117,12 @@ export function createWebGPUSardineMesh(
   const uHalfLen = float(halfLen);
   const lenTotal = float(Math.max(halfLen * 2, 0.001));
 
-  // Transform vertex AND rotate normal entirely on GPU from compute storage buffers
+  // Transform vertex AND rotate normal entirely on GPU from interleaved boid storage buffer
   material.positionNode = Fn(() => {
-    const posScale = computeState.posNode.element(instanceIndex);
-    const velBank = computeState.velNode.element(instanceIndex);
-    const st = computeState.stateNode.element(instanceIndex);
+    const base = uint(instanceIndex).mul(uint(BOID_STRIDE));
+    const posScale = computeState.boidDataNode.element(base);
+    const velBank = computeState.boidDataNode.element(base.add(uint(1)));
+    const st = computeState.boidDataNode.element(base.add(uint(2)));
 
     const instPos = posScale.xyz;
     const instScale = posScale.w;
