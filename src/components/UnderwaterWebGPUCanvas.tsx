@@ -38,7 +38,6 @@ export default function UnderwaterWebGPUCanvas({
   onFallbackToWebGL2,
 }: UnderwaterWebGPUCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const behaviorRef = useRef(behaviorParams);
   const envRef = useRef(envParams);
@@ -83,8 +82,12 @@ export default function UnderwaterWebGPUCanvas({
 
   useEffect(() => {
     const container = containerRef.current;
-    const canvas = canvasRef.current;
-    if (!container || !canvas) return;
+    if (!container) return;
+
+    // Create a fresh canvas per effect mount to eliminate React 19 StrictMode context collisions
+    const canvas = document.createElement('canvas');
+    canvas.className = 'underwater-canvas';
+    container.appendChild(canvas);
 
     let disposed = false;
     let rafId = 0;
@@ -173,14 +176,11 @@ export default function UnderwaterWebGPUCanvas({
         controls.maxPolarAngle = Math.PI * 0.84;
         controls.update();
 
-        // WebGPU native PostProcessing (BloomNode operates in Linear space before ACES!)
-        // WebGL2's sRGB threshold 0.80 maps to ~0.48-0.55 in Linear luminance, with a soft knee
-        // so the sunlit surface & upper god rays create the exact same silky aqua glow.
+        // WebGPU native PostProcessing matched 1:1 to WebGL2 UnrealBloomPass(0.28, 0.52, 0.8)
         const postProcessing = new PostProcessing(renderer);
         const scenePass = pass(scene, camera);
         const scenePassColor = scenePass.getTextureNode('output');
-        const bloomPass = bloom(scenePassColor, 0.44, 0.72, 0.46);
-        bloomPass.smoothWidth.value = 0.18;
+        const bloomPass = bloom(scenePassColor, 0.28, 0.52, 0.8);
         postProcessing.outputNode = scenePassColor.add(bloomPass);
 
         const environment = createUnderwaterEnvironmentWebGPU(scene, renderer);
@@ -252,22 +252,28 @@ export default function UnderwaterWebGPUCanvas({
         resizeObserver = new ResizeObserver(handleResize);
         resizeObserver.observe(container);
 
-        let prevTime = performance.now();
+        let lastFrameTime = performance.now();
+        let fpsWindowStart = lastFrameTime;
         let elapsed = 0;
         let frameCounter = 0;
-        let fpsTimer = 0;
         let cpuMsSum = 0;
-        let currentFps = 60;
         let lastFishDetail = graphicsRef.current.fishDetail;
 
-        const animate = (now: number) => {
+        const animate = () => {
           if (disposed) return;
           rafId = requestAnimationFrame(animate);
-          const cpuStart = performance.now();
+          const frameStart = performance.now();
+          const deltaMs = frameStart - lastFrameTime;
+          lastFrameTime = frameStart;
 
-          const rawDt = (now - prevTime) * 0.001;
-          prevTime = now;
-          const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+          // Reset FPS window after background-tab suspension so stale pauses never corrupt stats
+          if (deltaMs > 1000) {
+            fpsWindowStart = frameStart;
+            frameCounter = 0;
+            cpuMsSum = 0;
+          }
+
+          const dt = Math.min(Math.max(deltaMs * 0.001, 0.001), 0.05);
           elapsed += dt;
 
           const curEnv = envRef.current;
@@ -430,20 +436,19 @@ export default function UnderwaterWebGPUCanvas({
             return;
           }
 
-          cpuMsSum += performance.now() - cpuStart;
+          const frameEnd = performance.now();
+          cpuMsSum += frameEnd - frameStart;
           frameCounter++;
-          fpsTimer += rawDt;
-          if (fpsTimer >= 0.25) {
-            currentFps = Math.round(frameCounter / fpsTimer);
-            const frameMs = Number(
-              ((fpsTimer * 1000) / frameCounter).toFixed(1),
-            );
+          const windowMs = frameEnd - fpsWindowStart;
+          if (windowMs >= 250 && frameCounter > 0) {
+            const fps = Math.max(0, Math.round((frameCounter * 1000) / windowMs));
+            const frameMs = Number((windowMs / frameCounter).toFixed(1));
             const cpuMs = Number((cpuMsSum / frameCounter).toFixed(1));
+            fpsWindowStart = frameEnd;
             frameCounter = 0;
-            fpsTimer = 0;
             cpuMsSum = 0;
             onStatsRef.current({
-              fps: currentFps,
+              fps,
               frameMs,
               cpuMs,
               boidsCount: computeEngine.activeCount,
@@ -491,12 +496,9 @@ export default function UnderwaterWebGPUCanvas({
       cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       cleanup?.();
+      canvas.remove();
     };
   }, []);
 
-  return (
-    <div ref={containerRef} className="canvas-container">
-      <canvas ref={canvasRef} className="underwater-canvas" />
-    </div>
-  );
+  return <div ref={containerRef} className="canvas-container" />;
 }

@@ -57,6 +57,7 @@ export interface WebGPUOpticsUniforms {
   uClarity: ReturnType<typeof uniform<number>>;
   uFogDensity: ReturnType<typeof uniform<number>>;
   uBlueTint: ReturnType<typeof uniform<number>>;
+  uBloomMode: ReturnType<typeof uniform<number>>;
 }
 
 export interface UnderwaterEnvironmentWebGPU {
@@ -122,14 +123,23 @@ export function createUnderwaterEnvironmentWebGPU(
     uClarity: uniform(0.65),
     uFogDensity: uniform(getFogDensity(0.65)),
     uBlueTint: uniform(0.75),
+    uBloomMode: uniform(0),
   };
 
-  // Direct Linear-space Beer-Lambert fogNode (zero per-pixel ACES forward/inverse overhead)
-  const wb = mix(
+  const bm = opticsUniforms.uBloomMode;
+
+  // Beer-Lambert fogNode matching WebGL2 (direct Linear when Bloom OFF, exact EffectComposer values when Bloom ON)
+  const wbLinear = mix(
     vec3(1.55, 1.12, 0.68),
     vec3(1.0, 1.0, 1.0),
     clamp(opticsUniforms.uBlueTint, 0.0, 1.0),
   );
+  const wbBloom = mix(
+    vec3(1.26, 1.06, 0.82),
+    vec3(1.0, 1.0, 1.0),
+    clamp(opticsUniforms.uBlueTint, 0.0, 1.0),
+  );
+  const wb = mix(wbLinear, wbBloom, bm);
   const scattered = applyUnderwaterScatteringTSL(
     output.rgb.mul(wb),
     positionWorld,
@@ -138,6 +148,7 @@ export function createUnderwaterEnvironmentWebGPU(
     opticsUniforms.uSunIntensity,
     opticsUniforms.uClarity,
     opticsUniforms.uBlueTint,
+    bm,
   );
   (scene as THREE.Scene & { fogNode?: unknown }).fogNode = vec4(
     scattered,
@@ -184,6 +195,7 @@ export function createUnderwaterEnvironmentWebGPU(
       opticsUniforms.uSunIntensity,
       opticsUniforms.uClarity,
       opticsUniforms.uBlueTint,
+      bm,
     );
     const azim = atan(dir.x, dir.z);
     const n1 = texture(
@@ -202,11 +214,15 @@ export function createUnderwaterEnvironmentWebGPU(
       vec3(0.08, 0.44, 0.64),
       opticsUniforms.uBlueTint,
     );
+    const shaftTintBloom = mix(
+      vec3(0.78, 0.84, 0.88),
+      vec3(0.28, 0.72, 0.86),
+      opticsUniforms.uBlueTint,
+    );
     skyMat.colorNode = baseCol.add(
-      shaftTintLinear
+      mix(shaftTintLinear.mul(0.032), shaftTintBloom.mul(0.09), bm)
         .mul(shaft)
         .mul(mask)
-        .mul(0.032)
         .mul(opticsUniforms.uSunIntensity),
     );
   }
@@ -280,38 +296,80 @@ export function createUnderwaterEnvironmentWebGPU(
       opticsUniforms.uSunIntensity,
       opticsUniforms.uClarity,
       opticsUniforms.uBlueTint,
+      bm,
     );
     const deepWater = mix(
-      vec3(0.04, 0.06, 0.074),
-      vec3(0.018, 0.07, 0.129),
-      opticsUniforms.uBlueTint,
+      mix(
+        vec3(0.04, 0.06, 0.074),
+        vec3(0.018, 0.07, 0.129),
+        opticsUniforms.uBlueTint,
+      ),
+      mix(
+        vec3(0.18, 0.25, 0.29),
+        vec3(0.04, 0.28, 0.42),
+        opticsUniforms.uBlueTint,
+      ),
+      bm,
     );
     const deepTIR = mix(backdrop.mul(0.92), deepWater, 0.35);
     const refractLow = mix(
-      vec3(0.116, 0.173, 0.202),
-      vec3(0.026, 0.2, 0.372),
-      opticsUniforms.uBlueTint,
+      mix(
+        vec3(0.116, 0.173, 0.202),
+        vec3(0.026, 0.2, 0.372),
+        opticsUniforms.uBlueTint,
+      ),
+      mix(
+        vec3(0.42, 0.52, 0.56),
+        vec3(0.14, 0.56, 0.72),
+        opticsUniforms.uBlueTint,
+      ),
+      bm,
+    );
+    const refractHigh = mix(
+      vec3(0.46, 0.74, 0.86),
+      vec3(0.76, 0.96, 1.0),
+      bm,
     );
     const skyRefract = mix(
       refractLow,
-      vec3(0.46, 0.74, 0.86),
+      refractHigh,
       smoothstep(0.22, 0.82, crest).mul(0.65).add(brightCenter.mul(0.35)),
     );
 
-    // Controlled Linear HDR highlights keep crests sparkling (~0.75-1.35) so Bloom matches WebGL2 cleanly
+    const causticTint = mix(
+      vec3(0.62, 0.78, 0.86),
+      vec3(0.92, 0.99, 1.0),
+      bm,
+    );
+    const causticAmt = mix(
+      causticNet.mul(0.32).add(specBroad.mul(0.36)),
+      causticNet.mul(0.45).add(specBroad.mul(0.48)),
+      bm,
+    );
+    const specTint = mix(
+      vec3(0.95, 1.08, 1.16),
+      vec3(1.1, 1.15, 1.18),
+      bm,
+    );
+    const sunMul = mix(
+      mix(float(0.62), float(1.16), opticsUniforms.uSunIntensity.mul(0.75)),
+      mix(float(0.65), float(1.18), opticsUniforms.uSunIntensity.mul(0.75)),
+      bm,
+    );
+
     const col = mix(deepTIR, skyRefract, snellWindow)
       .add(
-        vec3(0.62, 0.78, 0.86)
-          .mul(causticNet.mul(0.32).add(specBroad.mul(0.36)))
+        causticTint
+          .mul(causticAmt)
           .mul(snellWindow)
           .mul(float(0.45).add(brightCenter.mul(0.65))),
       )
       .add(
-        vec3(0.95, 1.08, 1.16)
+        specTint
           .mul(specSharp)
           .mul(float(0.55).add(brightCenter.mul(0.75))),
       )
-      .mul(mix(float(0.62), float(1.16), opticsUniforms.uSunIntensity.mul(0.75)));
+      .mul(sunMul);
 
     const distFromCenter = length(uv().sub(0.5).mul(2.0));
     const edgeFade = smoothstep(0.98, 0.16, distFromCenter);
@@ -378,9 +436,8 @@ export function createUnderwaterEnvironmentWebGPU(
       vec3(0.76, 0.96, 1.0),
       opticsUniforms.uBlueTint,
     );
-    rayMat.colorNode = sRGBTransferEOTF(
-      mix(rayDeep, rayTop, pow(vUv.y, 0.8)),
-    ).mul(0.62);
+    const rayCol = mix(rayDeep, rayTop, pow(vUv.y, 0.8));
+    rayMat.colorNode = mix(sRGBTransferEOTF(rayCol).mul(0.62), rayCol, bm);
     rayMat.opacityNode = edgeFade
       .mul(vertFade)
       .mul(fresnel)
@@ -471,7 +528,9 @@ export function createUnderwaterEnvironmentWebGPU(
     const fogFade = exp(
       viewDist.mul(opticsUniforms.uFogDensity).mul(-1.15),
     );
-    particleMat.opacityNode = soft.mul(0.24).mul(fogFade);
+    particleMat.opacityNode = soft
+      .mul(mix(float(0.24), float(0.36), bm))
+      .mul(fogFade);
   }
   const marineSnow = new THREE.Sprite(particleMat) as THREE.Sprite & {
     count: number;
@@ -506,6 +565,8 @@ export function createUnderwaterEnvironmentWebGPU(
     const clarity = THREE.MathUtils.clamp(envParams.waterClarity, 0, 1);
     const blueTint = THREE.MathUtils.clamp(envParams.blueTint, 0, 1);
     const sun = envParams.sunlightIntensity;
+
+    opticsUniforms.uBloomMode.value = graphics.bloom ? 1 : 0;
 
     if (Math.abs(clarity - lastClarity) > 0.0005) {
       lastClarity = clarity;

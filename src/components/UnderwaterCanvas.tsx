@@ -38,7 +38,6 @@ export function UnderwaterCanvas({
   onStatsUpdate,
 }: UnderwaterCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const behaviorRef = useRef(behaviorParams);
   const envRef = useRef(envParams);
@@ -79,8 +78,12 @@ export function UnderwaterCanvas({
 
   useEffect(() => {
     const container = containerRef.current;
-    const canvas = canvasRef.current;
-    if (!container || !canvas) return;
+    if (!container) return;
+
+    // Create a fresh canvas per effect mount to eliminate React 19 StrictMode context collisions
+    const canvas = document.createElement('canvas');
+    canvas.className = 'underwater-canvas';
+    container.appendChild(canvas);
 
     const renderer = new THREE.WebGLRenderer({
       canvas,
@@ -283,20 +286,26 @@ export function UnderwaterCanvas({
     resizeObserver.observe(container);
 
     let rafId = 0;
-    let prevTime = performance.now();
+    let lastFrameTime = performance.now();
+    let fpsWindowStart = lastFrameTime;
     let elapsed = 0;
     let frameCounter = 0;
-    let fpsTimer = 0;
     let cpuMsSum = 0;
-    let currentFps = 60;
 
-    const animate = (now: number) => {
+    const animate = () => {
       rafId = requestAnimationFrame(animate);
-      const cpuStart = performance.now();
+      const frameStart = performance.now();
+      const deltaMs = frameStart - lastFrameTime;
+      lastFrameTime = frameStart;
 
-      const rawDt = (now - prevTime) * 0.001;
-      prevTime = now;
-      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+      // Reset FPS window after background-tab suspension so stale pauses never corrupt stats
+      if (deltaMs > 1000) {
+        fpsWindowStart = frameStart;
+        frameCounter = 0;
+        cpuMsSum = 0;
+      }
+
+      const dt = Math.min(Math.max(deltaMs * 0.001, 0.001), 0.05);
       elapsed += dt;
 
       const curEnv = envRef.current;
@@ -494,18 +503,19 @@ export function UnderwaterCanvas({
         renderer.render(scene, camera);
       }
 
-      cpuMsSum += performance.now() - cpuStart;
+      const frameEnd = performance.now();
+      cpuMsSum += frameEnd - frameStart;
       frameCounter++;
-      fpsTimer += rawDt;
-      if (fpsTimer >= 0.25) {
-        currentFps = Math.round(frameCounter / fpsTimer);
-        const frameMs = Number(((fpsTimer * 1000) / frameCounter).toFixed(1));
+      const windowMs = frameEnd - fpsWindowStart;
+      if (windowMs >= 250 && frameCounter > 0) {
+        const fps = Math.max(0, Math.round((frameCounter * 1000) / windowMs));
+        const frameMs = Number((windowMs / frameCounter).toFixed(1));
         const cpuMs = Number((cpuMsSum / frameCounter).toFixed(1));
+        fpsWindowStart = frameEnd;
         frameCounter = 0;
-        fpsTimer = 0;
         cpuMsSum = 0;
         onStatsRef.current({
-          fps: currentFps,
+          fps,
           frameMs,
           cpuMs,
           boidsCount: bCount,
@@ -530,12 +540,9 @@ export function UnderwaterCanvas({
       composer.dispose();
       renderer.dispose();
       engineRef.current = null;
+      canvas.remove();
     };
   }, []);
 
-  return (
-    <div ref={containerRef} className="canvas-container">
-      <canvas ref={canvasRef} className="underwater-canvas" />
-    </div>
-  );
+  return <div ref={containerRef} className="canvas-container" />;
 }
