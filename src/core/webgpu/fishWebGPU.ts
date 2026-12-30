@@ -86,7 +86,7 @@ function buildCausticsAndRimNode(optics: WebGPUOpticsUniforms) {
     .mul(float(0.11).add(upFacing.mul(0.09)))
     .mul(optics.uSunIntensity);
 
-  return causticGlow.add(rimGlow);
+  return causticGlow.add(rimGlow).mul(0.55);
 }
 
 /**

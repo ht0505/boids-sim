@@ -6,6 +6,7 @@ import {
 } from 'three/webgpu';
 import {
   abs,
+  acesFilmicToneMapping,
   atan,
   cameraPosition,
   clamp,
@@ -26,6 +27,8 @@ import {
   positionWorld,
   pow,
   reflect,
+  sRGBTransferEOTF,
+  sRGBTransferOETF,
   sin,
   smoothstep,
   texture,
@@ -48,6 +51,7 @@ import {
 import {
   applyUnderwaterScatteringTSL,
   sampleUnderwaterBackdropTSL,
+  srgbToLinearPreACES,
 } from './opticsTSL';
 
 export interface WebGPUOpticsUniforms {
@@ -123,14 +127,17 @@ export function createUnderwaterEnvironmentWebGPU(
     uBlueTint: uniform(0.75),
   };
 
-  // Native seamless Beer-Lambert fogNode matching Sky Dome 100% identically
+  // Native seamless Beer-Lambert fogNode matching WebGL2's post-tonemap sRGB scattering 1:1
   const wb = mix(
     vec3(1.26, 1.06, 0.82),
     vec3(1.0, 1.0, 1.0),
     clamp(opticsUniforms.uBlueTint, 0.0, 1.0),
   );
+  const fishSRGB = sRGBTransferOETF(
+    acesFilmicToneMapping(output.rgb, float(1.12)),
+  );
   const scattered = applyUnderwaterScatteringTSL(
-    output.rgb.mul(wb),
+    fishSRGB.mul(wb),
     positionWorld,
     cameraPosition,
     opticsUniforms.uFogDensity,
@@ -139,7 +146,7 @@ export function createUnderwaterEnvironmentWebGPU(
     opticsUniforms.uBlueTint,
   );
   (scene as THREE.Scene & { fogNode?: unknown }).fogNode = vec4(
-    scattered,
+    srgbToLinearPreACES(scattered),
     output.a,
   );
 
@@ -201,9 +208,10 @@ export function createUnderwaterEnvironmentWebGPU(
       vec3(0.28, 0.72, 0.86),
       opticsUniforms.uBlueTint,
     );
-    skyMat.colorNode = baseCol.add(
+    const skyColSRGB = baseCol.add(
       shaftTint.mul(shaft).mul(mask).mul(0.09).mul(opticsUniforms.uSunIntensity),
     );
+    skyMat.colorNode = srgbToLinearPreACES(skyColSRGB);
   }
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
   scene.add(skyDome);
@@ -315,7 +323,7 @@ export function createUnderwaterEnvironmentWebGPU(
       float(1.0),
       opticsUniforms.uClarity,
     ).mul(exp(dist.mul(-0.0022)));
-    surfaceMat.colorNode = col;
+    surfaceMat.colorNode = srgbToLinearPreACES(col);
     surfaceMat.opacityNode = edgeFade
       .mul(clarityFade)
       .mul(float(0.24).add(snellWindow.mul(0.64)));
@@ -372,7 +380,9 @@ export function createUnderwaterEnvironmentWebGPU(
       vec3(0.76, 0.96, 1.0),
       opticsUniforms.uBlueTint,
     );
-    rayMat.colorNode = mix(rayDeep, rayTop, pow(vUv.y, 0.8));
+    rayMat.colorNode = sRGBTransferEOTF(
+      mix(rayDeep, rayTop, pow(vUv.y, 0.8)),
+    ).mul(0.45);
     rayMat.opacityNode = edgeFade
       .mul(vertFade)
       .mul(fresnel)
@@ -463,7 +473,7 @@ export function createUnderwaterEnvironmentWebGPU(
     const fogFade = exp(
       viewDist.mul(opticsUniforms.uFogDensity).mul(-1.15),
     );
-    particleMat.opacityNode = soft.mul(0.36).mul(fogFade);
+    particleMat.opacityNode = soft.mul(0.24).mul(fogFade);
   }
   const marineSnow = new THREE.Sprite(particleMat) as THREE.Sprite & {
     count: number;
