@@ -216,10 +216,8 @@ export default function UnderwaterWebGPUCanvas({
         kampachiBundle.mesh.receiveShadow = graphicsRef.current.shadows;
         scene.add(kampachiBundle.mesh);
 
-        const dummyMatrix = new THREE.Matrix4();
         const dummyPos = new THREE.Vector3();
         const dummyQuat = new THREE.Quaternion();
-        const dummyScale = new THREE.Vector3();
         const bankQuat = new THREE.Quaternion();
         const lookMatrix = new THREE.Matrix4();
         const lookTarget = new THREE.Vector3();
@@ -334,7 +332,7 @@ export default function UnderwaterWebGPUCanvas({
 
           const pred = computeEngine.predators;
           const pCount = pred.count;
-          kampachiBundle.mesh.count = pCount;
+          kampachiBundle.setActiveCount(pCount);
 
           const curCameraMode = cameraModeRef.current;
           const inPredatorView = curCameraMode === 'predatorView' && pCount > 0;
@@ -384,14 +382,16 @@ export default function UnderwaterWebGPUCanvas({
             dummyQuat.multiply(bankQuat);
 
             const s = inPredatorView && p === 0 ? 0 : pred.scale[p];
-            dummyScale.set(s, s, s);
-            dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
-            kampachiBundle.mesh.setMatrixAt(p, dummyMatrix);
+            kampachiBundle.setPredatorPose(
+              p,
+              dummyPos,
+              dummyQuat,
+              s,
+              pred.swimPhase[p],
+              pred.swimAmp[p],
+              pred.turnBend[p],
+            );
           }
-          kampachiBundle.mesh.instanceMatrix.needsUpdate = true;
-          kampachiBundle.phaseAttr.needsUpdate = true;
-          kampachiBundle.ampAttr.needsUpdate = true;
-          kampachiBundle.bendAttr.needsUpdate = true;
 
           const targetFov = inPredatorView ? 64 : 46;
           if (Math.abs(camera.fov - targetFov) > 0.05) {

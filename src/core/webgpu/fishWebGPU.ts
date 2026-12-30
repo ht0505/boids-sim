@@ -7,7 +7,6 @@ import {
 import {
   Fn,
   If,
-  attribute,
   cameraPosition,
   clamp,
   cos,
@@ -28,6 +27,7 @@ import {
   smoothstep,
   texture,
   uint,
+  uniformArray,
   uv,
   vec3,
   vec4,
@@ -343,29 +343,48 @@ export function createWebGPUSardineMesh(
 
 /**
  * High-detail hero Kampachi predator mesh for WebGPURenderer (keeps 40×28, 3D eye domes & physical coat).
+ * Uses InstancedBufferGeometry + fixed-size MAX_PREDATORS uniformArrays to avoid Three.js r174's
+ * InstancedMeshNode UBO-size-1 clamp bug when predator count starts at 1 and later grows.
  */
 export function createWebGPUKampachiMesh(
   optics: WebGPUOpticsUniforms,
   predators: WebGPUBoidsCompute['predators'],
 ): {
-  mesh: THREE.InstancedMesh;
-  phaseAttr: THREE.InstancedBufferAttribute;
-  ampAttr: THREE.InstancedBufferAttribute;
-  bendAttr: THREE.InstancedBufferAttribute;
+  mesh: THREE.Mesh;
+  geometry: THREE.InstancedBufferGeometry;
+  setActiveCount: (count: number) => void;
+  setPredatorPose: (
+    index: number,
+    pos: THREE.Vector3,
+    quat: THREE.Quaternion,
+    scale: number,
+    swimPhase: number,
+    swimAmp: number,
+    turnBend: number,
+  ) => void;
   dispose: () => void;
 } {
-  const { geometry, halfLen, textures, disposeTextures } =
+  const { geometry: baseGeo, halfLen, textures, disposeTextures } =
     createKampachiGeometryAndTextures();
 
-  const phaseAttr = new THREE.InstancedBufferAttribute(predators.swimPhase, 1);
-  const ampAttr = new THREE.InstancedBufferAttribute(predators.swimAmp, 1);
-  const bendAttr = new THREE.InstancedBufferAttribute(predators.turnBend, 1);
-  phaseAttr.setUsage(THREE.DynamicDrawUsage);
-  ampAttr.setUsage(THREE.DynamicDrawUsage);
-  bendAttr.setUsage(THREE.DynamicDrawUsage);
-  geometry.setAttribute('aPhase', phaseAttr);
-  geometry.setAttribute('aSwimAmp', ampAttr);
-  geometry.setAttribute('aTurnBend', bendAttr);
+  const geometry = toInstancedGeometry(baseGeo, Math.max(predators.count, 0));
+
+  const predPosScaleUniforms = Array.from(
+    { length: MAX_PREDATORS },
+    () => new THREE.Vector4(0, 0, 0, 1),
+  );
+  const predQuatUniforms = Array.from(
+    { length: MAX_PREDATORS },
+    () => new THREE.Vector4(0, 0, 0, 1),
+  );
+  const predSwimUniforms = Array.from(
+    { length: MAX_PREDATORS },
+    () => new THREE.Vector4(0, 1, 0, 0),
+  );
+
+  const predPosScaleArray = uniformArray(predPosScaleUniforms);
+  const predQuatArray = uniformArray(predQuatUniforms);
+  const predSwimArray = uniformArray(predSwimUniforms);
 
   const material = new MeshPhysicalNodeMaterial();
   material.map = textures.map;
@@ -389,11 +408,16 @@ export function createWebGPUKampachiMesh(
   const uHalfLen = float(halfLen);
   const lenTotal = float(Math.max(halfLen * 2, 0.001));
 
-  const aPhase = attribute('aPhase', 'float');
-  const aSwimAmp = attribute('aSwimAmp', 'float');
-  const aTurnBend = attribute('aTurnBend', 'float');
-
+  // Local swim wave & analytical normal bend run BEFORE scale, quaternion orientation & translation
   material.positionNode = Fn(() => {
+    const posScale = predPosScaleArray.element(instanceIndex);
+    const instQuat = predQuatArray.element(instanceIndex);
+    const swim = predSwimArray.element(instanceIndex);
+
+    const aPhase = swim.x;
+    const aSwimAmp = swim.y;
+    const aTurnBend = swim.z;
+
     const ht = clamp(uHalfLen.sub(positionLocal.z).div(lenTotal), 0.0, 1.0);
     const amp = uSwimAmp.mul(aSwimAmp);
     const bendEnv = ht.mul(ht);
@@ -408,12 +432,10 @@ export function createWebGPUKampachiMesh(
     const invHyp = inversesqrt(float(1.0).add(dxdz.mul(dxdz)));
     const cYaw = invHyp;
     const sYaw = dxdz.mul(invHyp);
-    normalLocal.assign(
-      vec3(
-        normalLocal.x.mul(cYaw).sub(normalLocal.z.mul(sYaw)),
-        normalLocal.y,
-        normalLocal.x.mul(sYaw).add(normalLocal.z.mul(cYaw)),
-      ),
+    const bentNormal = vec3(
+      normalLocal.x.mul(cYaw).sub(normalLocal.z.mul(sYaw)),
+      normalLocal.y,
+      normalLocal.x.mul(sYaw).add(normalLocal.z.mul(cYaw)),
     );
 
     const swimOff = sin(waveArg).mul(amp).mul(bendEnv);
@@ -423,24 +445,49 @@ export function createWebGPUKampachiMesh(
       .mul(0.075)
       .mul(float(1.0).sub(ht));
     const turnOff = aTurnBend.mul(uTurnAmp).mul(ht).mul(ht);
-    return vec3(
+    const localPos = vec3(
       positionLocal.x.add(swimOff).add(headOff).add(turnOff),
       positionLocal.y,
       positionLocal.z,
-    );
+    ).mul(posScale.w);
+
+    const qv = instQuat.xyz;
+    const qw = instQuat.w;
+    const tPos = cross(qv, localPos).mul(2.0);
+    const rotPos = localPos.add(tPos.mul(qw)).add(cross(qv, tPos));
+
+    const tNorm = cross(qv, bentNormal).mul(2.0);
+    const rotNorm = bentNormal.add(tNorm.mul(qw)).add(cross(qv, tNorm));
+    normalLocal.assign(rotNorm);
+
+    return posScale.xyz.add(rotPos);
   })();
 
   material.emissiveNode = buildCausticsAndRimNode(optics);
 
-  const mesh = new THREE.InstancedMesh(geometry, material, MAX_PREDATORS);
+  const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
-  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
   return {
     mesh,
-    phaseAttr,
-    ampAttr,
-    bendAttr,
+    geometry,
+    setActiveCount: (count: number) => {
+      geometry.instanceCount = count;
+      mesh.visible = count > 0;
+    },
+    setPredatorPose: (
+      index: number,
+      pos: THREE.Vector3,
+      quat: THREE.Quaternion,
+      scale: number,
+      swimPhase: number,
+      swimAmp: number,
+      turnBend: number,
+    ) => {
+      predPosScaleUniforms[index].set(pos.x, pos.y, pos.z, scale);
+      predQuatUniforms[index].set(quat.x, quat.y, quat.z, quat.w);
+      predSwimUniforms[index].set(swimPhase, swimAmp, turnBend, 0);
+    },
     dispose: () => {
       geometry.dispose();
       material.dispose();

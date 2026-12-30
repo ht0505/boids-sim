@@ -156,6 +156,62 @@ describe('BoidsEngine', () => {
     expect(engine.boidCount).toBe(MAX_BOIDS);
     expect(engine.predatorCount).toBe(MAX_PREDATORS);
   });
+
+  it('spawns newly added predators apart and moves them independently', () => {
+    const engine = new BoidsEngine(120, 1);
+    const params = BEHAVIOR_PRESETS.baitBall.params;
+
+    for (let step = 0; step < 30; step++) {
+      engine.step(1 / 60, params);
+    }
+
+    engine.setCounts(120, 4);
+
+    // Every pair must spawn at a distinct location (> 5 units apart)
+    for (let a = 0; a < 4; a++) {
+      for (let b = a + 1; b < 4; b++) {
+        const dist = Math.hypot(
+          engine.predPosX[a] - engine.predPosX[b],
+          engine.predPosY[a] - engine.predPosY[b],
+          engine.predPosZ[a] - engine.predPosZ[b],
+        );
+        expect(dist).toBeGreaterThan(5);
+      }
+    }
+
+    for (let step = 0; step < 90; step++) {
+      engine.step(1 / 60, params);
+    }
+
+    // After 90 steps, all 4 predators remain well separated with distinct velocity headings
+    for (let a = 0; a < 4; a++) {
+      for (let b = a + 1; b < 4; b++) {
+        const dist = Math.hypot(
+          engine.predPosX[a] - engine.predPosX[b],
+          engine.predPosY[a] - engine.predPosY[b],
+          engine.predPosZ[a] - engine.predPosZ[b],
+        );
+        expect(dist).toBeGreaterThan(3);
+
+        const lenA = Math.hypot(
+          engine.predVelX[a],
+          engine.predVelY[a],
+          engine.predVelZ[a],
+        );
+        const lenB = Math.hypot(
+          engine.predVelX[b],
+          engine.predVelY[b],
+          engine.predVelZ[b],
+        );
+        const dotDir =
+          (engine.predVelX[a] * engine.predVelX[b] +
+            engine.predVelY[a] * engine.predVelY[b] +
+            engine.predVelZ[a] * engine.predVelZ[b]) /
+          (lenA * lenB);
+        expect(dotDir).toBeLessThan(0.999);
+      }
+    }
+  });
 });
 
 describe('Presets', () => {
