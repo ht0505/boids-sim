@@ -120,6 +120,7 @@ export function createDefaultEnvironmentParams(
   return {
     waterClarity: 0.65,
     sunlightIntensity: 1.15,
+    blueTint: 0.75,
     fishCount: GRAPHICS_PRESETS[preset].defaultFishCount,
     predatorCount: 1,
   };

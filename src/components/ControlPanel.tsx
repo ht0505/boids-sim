@@ -307,6 +307,15 @@ export function ControlPanel({
             step={0.05}
             onChange={(sunlightIntensity) => onEnvChange({ sunlightIntensity })}
           />
+          <SliderRow
+            label="Blue Tint"
+            value={envParams.blueTint}
+            displayValue={`${Math.round(envParams.blueTint * 100)}%`}
+            min={0}
+            max={1}
+            step={0.01}
+            onChange={(blueTint) => onEnvChange({ blueTint })}
+          />
 
           <div className="panel-divider" />
 

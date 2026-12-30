@@ -10,6 +10,7 @@ export interface FishSwimUniforms {
   uSunIntensity: { value: number };
   uClarity: { value: number };
   uFogDensity: { value: number };
+  uBlueTint: { value: number };
 }
 
 export interface FishAssetBundle {
@@ -982,19 +983,19 @@ function createSardineTextures(eyeU: number, eyeV: number): {
   ctx.ellipse(ex - 42, ey - 10, 5.5, 3.0, -0.2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Mouth cleft & maxilla fold
+  // Mouth cleft & maxilla fold (slightly longer for sleek kamasu-leaning snout)
   ctx.strokeStyle = 'rgba(12, 26, 38, 0.8)';
   ctx.lineWidth = 3.8;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(w * 0.014, h * 0.555);
-  ctx.quadraticCurveTo(w * 0.044, h * 0.578, w * 0.074, h * 0.602);
+  ctx.moveTo(w * 0.012, h * 0.555);
+  ctx.quadraticCurveTo(w * 0.052, h * 0.578, w * 0.088, h * 0.602);
   ctx.stroke();
   ctx.strokeStyle = 'rgba(218, 232, 238, 0.38)';
   ctx.lineWidth = 1.8;
   ctx.beginPath();
-  ctx.moveTo(w * 0.018, h * 0.568);
-  ctx.quadraticCurveTo(w * 0.045, h * 0.59, w * 0.07, h * 0.614);
+  ctx.moveTo(w * 0.016, h * 0.568);
+  ctx.quadraticCurveTo(w * 0.052, h * 0.59, w * 0.084, h * 0.614);
   ctx.stroke();
 
   // Subtle biological lateral line
@@ -1339,6 +1340,7 @@ function attachSwimShaderToPhysicalMaterial(
     shader.uniforms.uSunIntensity = uniforms.uSunIntensity;
     shader.uniforms.uClarity = uniforms.uClarity;
     shader.uniforms.uFogDensity = uniforms.uFogDensity;
+    shader.uniforms.uBlueTint = uniforms.uBlueTint;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -1415,12 +1417,14 @@ function attachSwimShaderToPhysicalMaterial(
         uniform float uSunIntensity;
         uniform float uClarity;
         uniform float uFogDensity;
+        uniform float uBlueTint;
         varying vec3 vWorldPosFish;
         varying vec3 vWorldNormFish;`,
       )
       .replace(
         '#include <fog_fragment>',
         /* glsl */ `// Underwater caustics + iridescent Fresnel rim sheen applied BEFORE scattering
+        float tintAmt = clamp(uBlueTint, 0.0, 1.0);
         vec3 fishN = normalize(vWorldNormFish);
         vec3 fishV = normalize(cameraPosition - vWorldPosFish);
         float upFacing = clamp(fishN.y * 0.58 + 0.42, 0.0, 1.0);
@@ -1431,11 +1435,17 @@ function attachSwimShaderToPhysicalMaterial(
         float cb = cos(cUv.y * 1.9 - cUv.x * 0.8 - uTime * 0.92);
         float cc = sin((cUv.x * 0.95 - cUv.y * 1.45) + uTime * 1.38);
         float caustic = pow(clamp((ca * cb + cc * 0.6) * 0.5 + 0.35, 0.0, 1.0), 3.4);
-        gl_FragColor.rgb += vec3(0.46, 0.86, 0.98) * caustic * upFacing * surfaceProx * 0.22 * uSunIntensity;
+        vec3 causticTint = mix(vec3(0.95, 0.98, 1.0), vec3(0.46, 0.86, 0.98), tintAmt);
+        gl_FragColor.rgb += causticTint * caustic * upFacing * surfaceProx * 0.22 * uSunIntensity;
 
         // Subtle natural underwater grazing edge sheen (preserves organic skin tone)
         float rim = pow(1.0 - max(dot(fishN, fishV), 0.0), 3.4);
-        gl_FragColor.rgb += vec3(0.32, 0.76, 0.90) * rim * (0.11 + 0.09 * upFacing) * uSunIntensity;
+        vec3 rimTint = mix(vec3(0.84, 0.90, 0.94), vec3(0.32, 0.76, 0.90), tintAmt);
+        gl_FragColor.rgb += rimTint * rim * (0.11 + 0.09 * upFacing) * uSunIntensity;
+
+        // White-balance recovery lets natural silver & amber colors emerge when blueTint approaches 0
+        vec3 whiteBalance = mix(vec3(1.26, 1.06, 0.82), vec3(1.0, 1.0, 1.0), tintAmt);
+        gl_FragColor.rgb *= whiteBalance;
 
         // Seamless optical underwater absorption & backdrop scattering (zero floating silhouettes!)
         gl_FragColor.rgb = applyUnderwaterScattering(
@@ -1444,7 +1454,8 @@ function attachSwimShaderToPhysicalMaterial(
           cameraPosition,
           uFogDensity,
           uSunIntensity,
-          uClarity
+          uClarity,
+          tintAmt
         );`,
       );
   };
@@ -1490,35 +1501,35 @@ function createFishDepthMaterial(
 }
 
 export function createSardineAsset(): FishAssetBundle {
-  const eyeT = 0.082;
-  const eyeYOffsetFrac = 0.12;
+  const eyeT = 0.088;
+  const eyeYOffsetFrac = 0.14;
 
   const { geometry, halfLen } = buildFishGeometry({
-    // Sleek elongated Japanese pilchard (Sardinops melanostictus): ~6.6:1 L/H, ~14.8:1 L/W
-    length: 3.1,
-    lengthSegs: 30,
+    // Sleeker kamasu-leaning pelagic silhouette (~8.8:1 L/H, ~19.6:1 L/W)
+    length: 3.45,
+    lengthSegs: 32,
     radialSegs: 20,
-    heightAt: (t) => smoothProfile(t, 0.018, 0.3, 0.235, 0.044, 0.85, 1.48),
-    widthAt: (t) => smoothProfile(t, 0.014, 0.27, 0.105, 0.021, 0.85, 1.38),
-    spineYAt: (t) => Math.sin(t * Math.PI) * 0.022 - t * 0.008,
-    tailLength: 0.72,
-    tailHalfSpan: 0.35,
-    tailForkDepth: 0.64,
-    dorsalStart: 0.38,
-    dorsalEnd: 0.54,
-    dorsalHeight: 0.19,
-    analStart: 0.68,
-    analEnd: 0.82,
-    analHeight: 0.1,
-    pectoralPos: 0.21,
+    heightAt: (t) => smoothProfile(t, 0.012, 0.34, 0.195, 0.036, 0.74, 1.52),
+    widthAt: (t) => smoothProfile(t, 0.01, 0.31, 0.088, 0.018, 0.76, 1.44),
+    spineYAt: (t) => Math.sin(t * Math.PI) * 0.012 - t * 0.005,
+    tailLength: 0.74,
+    tailHalfSpan: 0.32,
+    tailForkDepth: 0.68,
+    dorsalStart: 0.42,
+    dorsalEnd: 0.56,
+    dorsalHeight: 0.165,
+    analStart: 0.7,
+    analEnd: 0.83,
+    analHeight: 0.09,
+    pectoralPos: 0.22,
     pectoralLength: 0.44,
-    pectoralSpan: 0.22,
-    pelvicPos: 0.44,
-    pelvicLength: 0.2,
-    pelvicHeight: 0.1,
+    pectoralSpan: 0.2,
+    pelvicPos: 0.46,
+    pelvicLength: 0.18,
+    pelvicHeight: 0.085,
     eyeT,
     eyeYOffsetFrac,
-    eyeRadius: 0.056,
+    eyeRadius: 0.048,
   });
 
   const eyeU = 0.02 + eyeT * 0.8;
@@ -1527,13 +1538,14 @@ export function createSardineAsset(): FishAssetBundle {
 
   const uniforms: FishSwimUniforms = {
     uTime: { value: 0 },
-    uSwimAmp: { value: 0.32 },
-    uTurnAmp: { value: 0.5 },
-    uWaveNum: { value: 4.8 },
+    uSwimAmp: { value: 0.34 },
+    uTurnAmp: { value: 0.54 },
+    uWaveNum: { value: 5.0 },
     uHalfLen: { value: halfLen },
     uSunIntensity: { value: 1.15 },
     uClarity: { value: 0.65 },
     uFogDensity: { value: 0.0135 },
+    uBlueTint: { value: 0.75 },
   };
 
   // roughness=1.0 & metalness=1.0 so roughnessMap / metalnessMap carry exact calibrated PBR values
@@ -1552,8 +1564,8 @@ export function createSardineAsset(): FishAssetBundle {
     iridescenceThicknessRange: [180, 420],
     envMapIntensity: 1.05,
   });
-  attachSwimShaderToPhysicalMaterial(material, uniforms, 'sardine-phys-v3');
-  const depthMaterial = createFishDepthMaterial(uniforms, 'sardine-depth-v3');
+  attachSwimShaderToPhysicalMaterial(material, uniforms, 'sardine-phys-v4');
+  const depthMaterial = createFishDepthMaterial(uniforms, 'sardine-depth-v4');
 
   return {
     geometry,
@@ -1618,6 +1630,7 @@ export function createKampachiAsset(): FishAssetBundle {
     uSunIntensity: { value: 1.15 },
     uClarity: { value: 0.65 },
     uFogDensity: { value: 0.0135 },
+    uBlueTint: { value: 0.75 },
   };
 
   // roughness=1.0 & metalness=1.0 so roughnessMap / metalnessMap carry exact calibrated PBR values
@@ -1636,8 +1649,8 @@ export function createKampachiAsset(): FishAssetBundle {
     iridescenceThicknessRange: [200, 380],
     envMapIntensity: 0.98,
   });
-  attachSwimShaderToPhysicalMaterial(material, uniforms, 'kampachi-phys-v3');
-  const depthMaterial = createFishDepthMaterial(uniforms, 'kampachi-depth-v3');
+  attachSwimShaderToPhysicalMaterial(material, uniforms, 'kampachi-phys-v4');
+  const depthMaterial = createFishDepthMaterial(uniforms, 'kampachi-depth-v4');
 
   return {
     geometry,

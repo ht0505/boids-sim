@@ -42,7 +42,7 @@ export function getFogDensity(waterClarity: number): number {
  * vanish seamlessly into the exact ocean gradient behind them with zero floating silhouettes.
  */
 export const UNDERWATER_OPTICS_GLSL = /* glsl */ `
-vec3 sampleUnderwaterBackdrop(vec3 dir, float sunIntensity, float clarity) {
+vec3 sampleUnderwaterBackdrop(vec3 dir, float sunIntensity, float clarity, float blueTint) {
   vec3 d = normalize(dir);
   float y = d.y;
 
@@ -60,7 +60,13 @@ vec3 sampleUnderwaterBackdrop(vec3 dir, float sunIntensity, float clarity) {
   vec3 sunDir = normalize(vec3(0.05, 0.98, 0.04));
   float sunDot = max(dot(d, sunDir), 0.0);
   float halo = pow(sunDot, 6.5) * 0.48 + pow(sunDot, 24.0) * 0.78;
-  col += vec3(0.64, 0.93, 1.0) * halo * sunIntensity;
+  vec3 haloTint = mix(vec3(0.95, 0.97, 0.99), vec3(0.64, 0.93, 1.0), blueTint);
+  col += haloTint * halo * sunIntensity;
+
+  // Blue-cast adjustment: 0.0 = neutral clear marine tone, 1.0 = deep ocean blue
+  float luma = dot(col, vec3(0.299, 0.587, 0.114));
+  vec3 neutralWater = vec3(luma * 0.88, luma * 0.98, luma * 1.04);
+  col = mix(neutralWater, col, mix(0.28, 1.0, clamp(blueTint, 0.0, 1.0)));
 
   return col;
 }
@@ -71,20 +77,22 @@ vec3 applyUnderwaterScattering(
   vec3 camPos,
   float fogDensity,
   float sunIntensity,
-  float clarity
+  float clarity,
+  float blueTint
 ) {
   vec3 toFrag = worldPos - camPos;
   float dist = length(toFrag);
   vec3 viewDir = dist > 0.0001 ? toFrag / dist : vec3(0.0, 0.0, -1.0);
 
-  // Wavelength-dependent Beer-Lambert absorption (red absorbs fastest, blue slowest)
-  vec3 absorption = vec3(2.25, 1.18, 0.78);
+  // Neutral achromatic attenuation at blueTint=0 -> strong red-absorbing blue shift at blueTint=1
+  float tint = clamp(blueTint, 0.0, 1.0);
+  vec3 absorption = mix(vec3(1.12, 1.12, 1.12), vec3(2.25, 1.18, 0.78), tint);
   vec3 transmittance = exp(-dist * fogDensity * absorption);
 
   // Unified visibility fade guarantees distant fish blend 100% into the backdrop
   float vis = exp(-pow(dist * fogDensity * 0.94, 1.18));
 
-  vec3 inScatter = sampleUnderwaterBackdrop(viewDir, sunIntensity, clarity);
+  vec3 inScatter = sampleUnderwaterBackdrop(viewDir, sunIntensity, clarity, tint);
 
   vec3 absorbed = surfaceColor * transmittance + inScatter * (1.0 - transmittance) * 0.88;
   return mix(inScatter, absorbed, vis);
@@ -291,6 +299,7 @@ export function createUnderwaterEnvironment(
     uTime: { value: 0 },
     uSunIntensity: { value: 1.15 },
     uClarity: { value: 0.65 },
+    uBlueTint: { value: 0.75 },
   };
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -311,10 +320,11 @@ export function createUnderwaterEnvironment(
       uniform float uTime;
       uniform float uSunIntensity;
       uniform float uClarity;
+      uniform float uBlueTint;
 
       void main() {
         vec3 dir = normalize(vWorldDir);
-        vec3 col = sampleUnderwaterBackdrop(dir, uSunIntensity, uClarity);
+        vec3 col = sampleUnderwaterBackdrop(dir, uSunIntensity, uClarity, uBlueTint);
 
         // Soft organic distant haze shafts (no periodic stripes)
         if (dir.y > -0.18) {
@@ -323,7 +333,8 @@ export function createUnderwaterEnvironment(
           float n2 = uwGradNoise(vec2(azim * 5.1 - dir.y * 1.8, -uTime * 0.06 + 5.2));
           float shaft = pow(clamp((n * 0.6 + n2 * 0.4) * 0.5 + 0.5, 0.0, 1.0), 3.2);
           float mask = smoothstep(-0.18, 0.48, dir.y) * (1.0 - smoothstep(0.72, 0.98, dir.y));
-          col += vec3(0.28, 0.72, 0.86) * shaft * mask * 0.085 * uSunIntensity;
+          vec3 shaftTint = mix(vec3(0.78, 0.84, 0.88), vec3(0.28, 0.72, 0.86), uBlueTint);
+          col += shaftTint * shaft * mask * 0.085 * uSunIntensity;
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -340,6 +351,7 @@ export function createUnderwaterEnvironment(
     uTime: { value: 0 },
     uSunIntensity: { value: 1.15 },
     uClarity: { value: 0.65 },
+    uBlueTint: { value: 0.75 },
   };
   const surfaceMat = new THREE.ShaderMaterial({
     transparent: true,
@@ -378,6 +390,7 @@ export function createUnderwaterEnvironment(
       uniform float uTime;
       uniform float uSunIntensity;
       uniform float uClarity;
+      uniform float uBlueTint;
       varying vec2 vUv;
       varying vec3 vWorldPos;
 
@@ -424,9 +437,11 @@ export function createUnderwaterEnvironment(
         float causticNet = pow(clamp(1.0 - abs(uwGradNoise(p * 1.9 + vec2(uTime * 0.25, -uTime * 0.2))), 0.0, 1.0), 4.0);
         float brightCenter = smoothstep(105.0, 10.0, length(vWorldPos.xz));
 
-        vec3 backdrop = sampleUnderwaterBackdrop(viewDir, uSunIntensity, uClarity);
-        vec3 deepTIR = mix(backdrop * 0.92, vec3(0.04, 0.28, 0.42), 0.35);
-        vec3 skyRefract = mix(vec3(0.14, 0.56, 0.72), vec3(0.76, 0.96, 1.0), crest * 0.65 + brightCenter * 0.35);
+        vec3 backdrop = sampleUnderwaterBackdrop(viewDir, uSunIntensity, uClarity, uBlueTint);
+        vec3 deepWater = mix(vec3(0.18, 0.25, 0.29), vec3(0.04, 0.28, 0.42), uBlueTint);
+        vec3 deepTIR = mix(backdrop * 0.92, deepWater, 0.35);
+        vec3 refractLow = mix(vec3(0.42, 0.52, 0.56), vec3(0.14, 0.56, 0.72), uBlueTint);
+        vec3 skyRefract = mix(refractLow, vec3(0.76, 0.96, 1.0), crest * 0.65 + brightCenter * 0.35);
 
         vec3 col = mix(deepTIR, skyRefract, snellWindow);
         col += vec3(0.92, 0.99, 1.0) * (causticNet * 0.45 + specBroad * 0.48) * snellWindow * (0.45 + brightCenter * 0.65);
@@ -454,6 +469,7 @@ export function createUnderwaterEnvironment(
     uTime: { value: 0 },
     uSunIntensity: { value: 1.15 },
     uClarity: { value: 0.65 },
+    uBlueTint: { value: 0.75 },
     uOpacity: { value: 0.14 },
   };
   const rayMat = new THREE.ShaderMaterial({
@@ -482,6 +498,7 @@ export function createUnderwaterEnvironment(
       uniform float uTime;
       uniform float uSunIntensity;
       uniform float uClarity;
+      uniform float uBlueTint;
       uniform float uOpacity;
       varying vec2 vUv;
       varying vec3 vNormalWorld;
@@ -503,7 +520,9 @@ export function createUnderwaterEnvironment(
 
         float clarityFactor = mix(0.65, 1.15, uClarity);
         float alpha = edgeFade * vertFade * fresnel * (0.35 + organicStreak * 0.65) * pulse * uOpacity * uSunIntensity * clarityFactor;
-        vec3 col = mix(vec3(0.16, 0.58, 0.74), vec3(0.76, 0.96, 1.0), pow(vUv.y, 0.8));
+        vec3 rayDeep = mix(vec3(0.58, 0.66, 0.70), vec3(0.16, 0.58, 0.74), uBlueTint);
+        vec3 rayTop = mix(vec3(0.98, 0.99, 1.0), vec3(0.76, 0.96, 1.0), uBlueTint);
+        vec3 col = mix(rayDeep, rayTop, pow(vUv.y, 0.8));
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -585,19 +604,49 @@ export function createUnderwaterEnvironment(
 
   let currentShadowSize: number = 1024;
 
+  // Reusable color pairs for zero-allocation Blue Tint white-balance adjustment
+  const sunNeutral = new THREE.Color('#fffdf7');
+  const sunBlue = new THREE.Color('#e0f7ff');
+  const hemiSkyNeutral = new THREE.Color('#edf3f6');
+  const hemiSkyBlue = new THREE.Color('#8ce4f8');
+  const hemiGroundNeutral = new THREE.Color('#1c2933');
+  const hemiGroundBlue = new THREE.Color('#021222');
+  const bounceNeutral = new THREE.Color('#b0c0c8');
+  const bounceBlue = new THREE.Color('#2c8cb5');
+  const rimNeutral = new THREE.Color('#e2ecf0');
+  const rimBlue = new THREE.Color('#5dc2e2');
+  const snowNeutral = new THREE.Color('#e6f0f5');
+  const snowBlue = new THREE.Color('#9ce4f8');
+  const fogNeutral = new THREE.Color('#163345');
+  const fogBlue = new THREE.Color('#052a45');
+
   const applySettings = (
     envParams: EnvironmentParams,
     graphics: GraphicsSettings,
   ) => {
     const clarity = THREE.MathUtils.clamp(envParams.waterClarity, 0, 1);
+    const blueTint = THREE.MathUtils.clamp(envParams.blueTint, 0, 1);
+
     fog.density = getFogDensity(clarity);
+    fog.color.lerpColors(fogNeutral, fogBlue, blueTint);
     skyUniforms.uClarity.value = clarity;
     surfaceUniforms.uClarity.value = clarity;
     rayUniforms.uClarity.value = clarity;
 
+    skyUniforms.uBlueTint.value = blueTint;
+    surfaceUniforms.uBlueTint.value = blueTint;
+    rayUniforms.uBlueTint.value = blueTint;
+
     const sun = envParams.sunlightIntensity;
     sunLight.intensity = 2.4 * sun;
+    sunLight.color.lerpColors(sunNeutral, sunBlue, blueTint);
     hemiLight.intensity = 0.72 + sun * 0.42;
+    hemiLight.color.lerpColors(hemiSkyNeutral, hemiSkyBlue, blueTint);
+    hemiLight.groundColor.lerpColors(hemiGroundNeutral, hemiGroundBlue, blueTint);
+    bounceLight.color.lerpColors(bounceNeutral, bounceBlue, blueTint);
+    rimLight.color.lerpColors(rimNeutral, rimBlue, blueTint);
+    particleMat.color.lerpColors(snowNeutral, snowBlue, blueTint);
+
     skyUniforms.uSunIntensity.value = sun;
     surfaceUniforms.uSunIntensity.value = sun;
     rayUniforms.uSunIntensity.value = sun;

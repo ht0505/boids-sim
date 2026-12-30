@@ -18,6 +18,7 @@ export interface BehaviorParams {
 export interface EnvironmentParams {
   waterClarity: number;
   sunlightIntensity: number;
+  blueTint: number;
   fishCount: number;
   predatorCount: number;
 }

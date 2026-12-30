@@ -300,11 +300,13 @@ export function UnderwaterCanvas({
       sardineAsset.uniforms.uSunIntensity.value = curEnv.sunlightIntensity;
       sardineAsset.uniforms.uClarity.value = curEnv.waterClarity;
       sardineAsset.uniforms.uFogDensity.value = fogDensity;
+      sardineAsset.uniforms.uBlueTint.value = curEnv.blueTint;
 
       kampachiAsset.uniforms.uTime.value = elapsed;
       kampachiAsset.uniforms.uSunIntensity.value = curEnv.sunlightIntensity;
       kampachiAsset.uniforms.uClarity.value = curEnv.waterClarity;
       kampachiAsset.uniforms.uFogDensity.value = fogDensity;
+      kampachiAsset.uniforms.uBlueTint.value = curEnv.blueTint;
 
       const bCount = engine.boidCount;
       sardineMesh.count = bCount;
