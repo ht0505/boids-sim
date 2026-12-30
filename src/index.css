@@ -220,6 +220,29 @@ body,
   border: 1px solid rgba(124, 200, 235, 0.32);
 }
 
+.lang-toggle-btn {
+  appearance: none;
+  border: 1px solid rgba(158, 206, 234, 0.24);
+  border-radius: 99px;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: rgba(214, 236, 248, 0.88);
+  background: rgba(34, 60, 84, 0.52);
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.lang-toggle-btn:hover {
+  background: rgba(66, 108, 140, 0.72);
+  border-color: rgba(182, 224, 248, 0.48);
+  color: #ffffff;
+}
+
 .slider-row {
   display: flex;
   flex-direction: column;

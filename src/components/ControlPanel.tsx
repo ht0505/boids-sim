@@ -39,6 +39,96 @@ interface ControlPanelProps {
 }
 
 type PanelTab = 'behavior' | 'environment' | 'graphics';
+type PanelLanguage = 'en' | 'ja';
+
+const LABELS = {
+  en: {
+    tabs: {
+      behavior: 'Behavior',
+      environment: 'Environment',
+    },
+    behaviorHeading: 'BEHAVIOR PARAMETERS',
+    behavior: {
+      separation: 'Separation',
+      alignment: 'Alignment',
+      cohesion: 'Cohesion',
+      visionRadius: 'Vision Radius',
+      maxSpeed: 'Max Speed',
+      avoidPredator: 'Avoid Predator',
+    },
+    presets: {
+      baitBall: BEHAVIOR_PRESETS.baitBall.label,
+      calmSchool: BEHAVIOR_PRESETS.calmSchool.label,
+      panic: BEHAVIOR_PRESETS.panic.label,
+      custom: 'Custom',
+    },
+    cameraModes: {
+      freeOrbit: 'Free Orbit',
+      followSchool: 'Follow School',
+      predatorView: 'Predator View',
+    },
+    actions: {
+      preset: 'Preset',
+      addPredator: 'Add Predator',
+      removePredatorTitle: 'Remove one predator',
+      reset: 'Reset',
+      camera: 'Camera',
+      addPredatorPlus: '+ Add Predator',
+      removePredatorMinus: '− Remove Predator',
+    },
+    envHeading: 'ENVIRONMENT & POPULATION',
+    env: {
+      fishCount: 'Fish Count',
+      predatorCount: 'Predator Count',
+      waterClarity: 'Water Clarity',
+      sunlightIntensity: 'Sunlight Intensity',
+      blueTint: 'Blue Tint',
+    },
+  },
+  ja: {
+    tabs: {
+      behavior: '行動',
+      environment: '環境',
+    },
+    behaviorHeading: '行動パラメータ',
+    behavior: {
+      separation: '分離',
+      alignment: '整列',
+      cohesion: '結合',
+      visionRadius: '知覚半径',
+      maxSpeed: '最高速度',
+      avoidPredator: '捕食者回避',
+    },
+    presets: {
+      baitBall: 'イワシ玉',
+      calmSchool: '穏やかな回遊',
+      panic: '逃避・拡散',
+      custom: 'カスタム',
+    },
+    cameraModes: {
+      freeOrbit: 'フリー',
+      followSchool: '群れ追従',
+      predatorView: '捕食者目線',
+    },
+    actions: {
+      preset: 'プリセット',
+      addPredator: '捕食者を追加',
+      removePredatorTitle: '捕食者を1匹減らす',
+      reset: 'リセット',
+      camera: '視点',
+      addPredatorPlus: '+ 捕食者を追加',
+      removePredatorMinus: '− 捕食者を減らす',
+    },
+    envHeading: '環境・個体数',
+    env: {
+      fishCount: 'イワシの数',
+      predatorCount: '捕食者の数',
+      waterClarity: '透明度',
+      sunlightIntensity: '太陽光の強さ',
+      blueTint: '青かぶり',
+    },
+  },
+} as const;
 
 const GOD_RAY_OPTIONS: ReadonlyArray<{ value: GodRayQuality; label: string }> = [
   { value: 'off', label: 'Off' },
@@ -65,22 +155,28 @@ export function ControlPanel({
   onReset,
 }: ControlPanelProps) {
   const [activeTab, setActiveTab] = useState<PanelTab>('behavior');
+  const [lang, setLang] = useState<PanelLanguage>('en');
   // Open by default on desktop, collapsed drawer on narrow mobile screens
   const [isOpen, setIsOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   );
 
-  const behaviorPresetLabel =
-    behaviorPreset === 'custom'
-      ? 'Custom'
-      : BEHAVIOR_PRESETS[behaviorPreset].label;
+  const t = LABELS[lang];
+  const toggleLang = () => setLang((prev) => (prev === 'en' ? 'ja' : 'en'));
+  const langButton = (
+    <button
+      type="button"
+      className="lang-toggle-btn"
+      onClick={toggleLang}
+      title={lang === 'en' ? '日本語表示へ切り替え' : 'Switch to English'}
+      aria-label={lang === 'en' ? '日本語表示へ切り替え' : 'Switch to English'}
+    >
+      {lang === 'en' ? '日本語' : 'EN'}
+    </button>
+  );
 
-  const cameraLabel =
-    cameraMode === 'freeOrbit'
-      ? 'Free Orbit'
-      : cameraMode === 'followSchool'
-        ? 'Follow School'
-        : 'Predator View';
+  const behaviorPresetLabel = t.presets[behaviorPreset];
+  const cameraLabel = t.cameraModes[cameraMode];
 
   if (!isOpen) {
     return (
@@ -146,7 +242,7 @@ export function ControlPanel({
           className={`panel-tab ${activeTab === 'behavior' ? 'active' : ''}`}
           onClick={() => setActiveTab('behavior')}
         >
-          Behavior
+          {t.tabs.behavior}
         </button>
         <button
           type="button"
@@ -155,7 +251,7 @@ export function ControlPanel({
           className={`panel-tab ${activeTab === 'environment' ? 'active' : ''}`}
           onClick={() => setActiveTab('environment')}
         >
-          Environment
+          {t.tabs.environment}
         </button>
         <button
           type="button"
@@ -170,10 +266,13 @@ export function ControlPanel({
 
       {activeTab === 'behavior' && (
         <section className="panel-section">
-          <h2 className="section-label">BEHAVIOR PARAMETERS</h2>
+          <div className="section-heading-row">
+            <h2 className="section-label">{t.behaviorHeading}</h2>
+            {langButton}
+          </div>
 
           <SliderRow
-            label="Separation"
+            label={t.behavior.separation}
             value={behaviorParams.separation}
             displayValue={behaviorParams.separation.toFixed(1)}
             min={0}
@@ -182,7 +281,7 @@ export function ControlPanel({
             onChange={(separation) => onBehaviorChange({ separation })}
           />
           <SliderRow
-            label="Alignment"
+            label={t.behavior.alignment}
             value={behaviorParams.alignment}
             displayValue={behaviorParams.alignment.toFixed(1)}
             min={0}
@@ -191,7 +290,7 @@ export function ControlPanel({
             onChange={(alignment) => onBehaviorChange({ alignment })}
           />
           <SliderRow
-            label="Cohesion"
+            label={t.behavior.cohesion}
             value={behaviorParams.cohesion}
             displayValue={behaviorParams.cohesion.toFixed(1)}
             min={0}
@@ -200,7 +299,7 @@ export function ControlPanel({
             onChange={(cohesion) => onBehaviorChange({ cohesion })}
           />
           <SliderRow
-            label="Vision Radius"
+            label={t.behavior.visionRadius}
             value={behaviorParams.visionRadius}
             displayValue={behaviorParams.visionRadius.toFixed(1)}
             min={5}
@@ -209,7 +308,7 @@ export function ControlPanel({
             onChange={(visionRadius) => onBehaviorChange({ visionRadius })}
           />
           <SliderRow
-            label="Max Speed"
+            label={t.behavior.maxSpeed}
             value={behaviorParams.maxSpeed}
             displayValue={behaviorParams.maxSpeed.toFixed(1)}
             min={1}
@@ -218,7 +317,7 @@ export function ControlPanel({
             onChange={(maxSpeed) => onBehaviorChange({ maxSpeed })}
           />
           <SliderRow
-            label="Avoid Predator"
+            label={t.behavior.avoidPredator}
             value={behaviorParams.avoidPredator}
             displayValue={behaviorParams.avoidPredator.toFixed(1)}
             min={0}
@@ -235,7 +334,7 @@ export function ControlPanel({
               className="glass-btn"
               onClick={onCycleBehaviorPreset}
             >
-              Preset: {behaviorPresetLabel}
+              {t.actions.preset}: {behaviorPresetLabel}
             </button>
             <div className="split-btn-group">
               <button
@@ -244,21 +343,21 @@ export function ControlPanel({
                 onClick={onAddPredator}
                 disabled={envParams.predatorCount >= MAX_PREDATORS}
               >
-                Add Predator
+                {t.actions.addPredator}
               </button>
               <button
                 type="button"
                 className="glass-btn split-sub"
                 onClick={onRemovePredator}
                 disabled={envParams.predatorCount <= MIN_PREDATORS}
-                title="Remove one predator"
-                aria-label="Remove one predator"
+                title={t.actions.removePredatorTitle}
+                aria-label={t.actions.removePredatorTitle}
               >
                 −
               </button>
             </div>
             <button type="button" className="glass-btn" onClick={onReset}>
-              Reset
+              {t.actions.reset}
             </button>
             <button
               type="button"
@@ -267,7 +366,7 @@ export function ControlPanel({
               }`}
               onClick={onToggleCameraMode}
             >
-              Camera: {cameraLabel}
+              {t.actions.camera}: {cameraLabel}
             </button>
           </div>
         </section>
@@ -275,10 +374,13 @@ export function ControlPanel({
 
       {activeTab === 'environment' && (
         <section className="panel-section">
-          <h2 className="section-label">ENVIRONMENT &amp; POPULATION</h2>
+          <div className="section-heading-row">
+            <h2 className="section-label">{t.envHeading}</h2>
+            {langButton}
+          </div>
 
           <SliderRow
-            label="Fish Count"
+            label={t.env.fishCount}
             value={envParams.fishCount}
             displayValue={String(envParams.fishCount)}
             min={MIN_BOIDS}
@@ -287,7 +389,7 @@ export function ControlPanel({
             onChange={(fishCount) => onEnvChange({ fishCount })}
           />
           <SliderRow
-            label="Predator Count"
+            label={t.env.predatorCount}
             value={envParams.predatorCount}
             displayValue={String(envParams.predatorCount)}
             min={MIN_PREDATORS}
@@ -296,7 +398,7 @@ export function ControlPanel({
             onChange={(predatorCount) => onEnvChange({ predatorCount })}
           />
           <SliderRow
-            label="Water Clarity"
+            label={t.env.waterClarity}
             value={envParams.waterClarity}
             displayValue={`${Math.round(envParams.waterClarity * 100)}%`}
             min={0}
@@ -305,7 +407,7 @@ export function ControlPanel({
             onChange={(waterClarity) => onEnvChange({ waterClarity })}
           />
           <SliderRow
-            label="Sunlight Intensity"
+            label={t.env.sunlightIntensity}
             value={envParams.sunlightIntensity}
             displayValue={envParams.sunlightIntensity.toFixed(2)}
             min={0.2}
@@ -314,7 +416,7 @@ export function ControlPanel({
             onChange={(sunlightIntensity) => onEnvChange({ sunlightIntensity })}
           />
           <SliderRow
-            label="Blue Tint"
+            label={t.env.blueTint}
             value={envParams.blueTint}
             displayValue={`${Math.round(envParams.blueTint * 100)}%`}
             min={0}
@@ -332,7 +434,7 @@ export function ControlPanel({
               onClick={onAddPredator}
               disabled={envParams.predatorCount >= MAX_PREDATORS}
             >
-              + Add Predator
+              {t.actions.addPredatorPlus}
             </button>
             <button
               type="button"
@@ -340,7 +442,7 @@ export function ControlPanel({
               onClick={onRemovePredator}
               disabled={envParams.predatorCount <= MIN_PREDATORS}
             >
-              − Remove Predator
+              {t.actions.removePredatorMinus}
             </button>
           </div>
         </section>
