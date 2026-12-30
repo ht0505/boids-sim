@@ -8,7 +8,6 @@ import {
   Fn,
   If,
   Loop,
-  Var,
   atomicAdd,
   atomicLoad,
   atomicStore,
@@ -278,7 +277,7 @@ export function createWebGPUBoidsCompute(
     atomicStore(cellCount.element(instanceIndex), uint(0));
   })().compute(GRID_CELLS, [WORKGROUP_SIZE]);
 
-  // Pass 2: Populate fixed-capacity buckets atomically
+  // Pass 2: Populate fixed-capacity buckets atomically (storeNode out-param required in r174)
   const buildGrid = Fn(() => {
     If(instanceIndex.lessThan(uint(uActiveCount)), () => {
       const p = posNode.element(instanceIndex).xyz;
@@ -286,7 +285,8 @@ export function createWebGPUBoidsCompute(
       const cellId = uint(
         gx.add(gz.mul(GRID_X)).add(gy.mul(GRID_X * GRID_Z)),
       );
-      const slot = atomicAdd(cellCount.element(cellId), uint(1)).toVar();
+      const slot = uint(0).toVar();
+      atomicAdd(cellCount.element(cellId), uint(1), slot);
       If(slot.lessThan(uint(CELL_CAP)), () => {
         cellIndices
           .element(cellId.mul(uint(CELL_CAP)).add(slot))
@@ -322,79 +322,68 @@ export function createWebGPUBoidsCompute(
 
       const { gx, gy, gz } = worldToCell(p);
 
-      const sepSum = Var(vec3(0, 0, 0));
-      const sepCnt = Var(float(0));
-      const aliSum = Var(vec3(0, 0, 0));
-      const cohSum = Var(vec3(0, 0, 0));
-      const neiCnt = Var(float(0));
+      const sepSum = vec3(0, 0, 0).toVar();
+      const sepCnt = float(0).toVar();
+      const aliSum = vec3(0, 0, 0).toVar();
+      const cohSum = vec3(0, 0, 0).toVar();
+      const neiCnt = float(0).toVar();
 
-      // Search 3×3×3 neighborhood cells, sampling up to 4 boids per cell
-      Loop(
-        { start: -1, end: 1, type: 'int', condition: '<=' },
-        ({ i: ox }) => {
-          const nx = clamp(gx.add(ox), 0, GRID_X - 1);
-          Loop(
-            { start: -1, end: 1, type: 'int', condition: '<=' },
-            ({ i: oy }) => {
-              const ny = clamp(gy.add(oy), 0, GRID_Y - 1);
-              Loop(
-                { start: -1, end: 1, type: 'int', condition: '<=' },
-                ({ i: oz }) => {
-                  const nz = clamp(gz.add(oz), 0, GRID_Z - 1);
-                  const cid = uint(
-                    nx.add(nz.mul(GRID_X)).add(ny.mul(GRID_X * GRID_Z)),
+      // Single 2-param Loop(27, 4) produces distinct `i` and `j` vars in WGSL (no shadowing!)
+      Loop(27, 4, ({ i, j }) => {
+        const ii = int(i);
+        const ox = ii.modInt(3).sub(1);
+        const oy = ii.div(3).modInt(3).sub(1);
+        const oz = ii.div(9).sub(1);
+
+        const nx = clamp(gx.add(ox), 0, GRID_X - 1);
+        const ny = clamp(gy.add(oy), 0, GRID_Y - 1);
+        const nz = clamp(gz.add(oz), 0, GRID_Z - 1);
+
+        const cid = uint(
+          nx.add(nz.mul(GRID_X)).add(ny.mul(GRID_X * GRID_Z)),
+        );
+        const cellCnt = uint(0).toVar();
+        atomicLoad(cellCount.element(cid), cellCnt);
+        const cnt = min(cellCnt, uint(4));
+
+        If(uint(j).lessThan(cnt), () => {
+          const baseSlot = cid.mul(uint(CELL_CAP));
+          const neighborIdx = cellIndices.element(baseSlot.add(uint(j)));
+          If(neighborIdx.notEqual(uint(instanceIndex)), () => {
+            const otherP = posNode.element(neighborIdx).xyz;
+            const otherV = velNode.element(neighborIdx).xyz;
+            const diff = p.sub(otherP);
+            const dSq = dot(diff, diff);
+
+            If(
+              dSq.greaterThan(0.0001).and(dSq.lessThan(worldVisionSq)),
+              () => {
+                const dist = sqrt(dSq);
+                const invDist = float(1.0).div(dist);
+
+                If(dSq.lessThan(sepRadiusSq), () => {
+                  const falloff = invDist.mul(
+                    float(1.0).sub(dist.div(sepRadius)),
                   );
-                  const cnt = min(
-                    atomicLoad(cellCount.element(cid)),
-                    uint(4),
+                  sepSum.addAssign(
+                    diff.mul(invDist).mul(invDist.add(falloff.mul(1.4))),
                   );
-                  const baseSlot = cid.mul(uint(CELL_CAP));
+                  sepCnt.addAssign(1.0);
+                });
 
-                  Loop(
-                    { start: 0, end: int(cnt), type: 'int', condition: '<' },
-                    ({ i: s }) => {
-                      const j = cellIndices.element(baseSlot.add(uint(s)));
-                      If(j.notEqual(uint(instanceIndex)), () => {
-                        const otherP = posNode.element(j).xyz;
-                        const otherV = velNode.element(j).xyz;
-                        const diff = p.sub(otherP);
-                        const dSq = dot(diff, diff);
+                const toDot = dot(diff, fwd).negate().mul(invDist);
+                If(toDot.greaterThan(-0.55), () => {
+                  aliSum.addAssign(otherV);
+                  cohSum.addAssign(otherP);
+                  neiCnt.addAssign(1.0);
+                });
+              },
+            );
+          });
+        });
+      });
 
-                        If(
-                          dSq.greaterThan(0.0001).and(dSq.lessThan(worldVisionSq)),
-                          () => {
-                            const dist = sqrt(dSq);
-                            const invDist = float(1.0).div(dist);
-
-                            If(dSq.lessThan(sepRadiusSq), () => {
-                              const falloff = invDist.mul(
-                                float(1.0).sub(dist.div(sepRadius)),
-                              );
-                              sepSum.addAssign(
-                                diff.mul(invDist).mul(invDist.add(falloff.mul(1.4))),
-                              );
-                              sepCnt.addAssign(1.0);
-                            });
-
-                            const toDot = dot(diff, fwd).negate().mul(invDist);
-                            If(toDot.greaterThan(-0.55), () => {
-                              aliSum.addAssign(otherV);
-                              cohSum.addAssign(otherP);
-                              neiCnt.addAssign(1.0);
-                            });
-                          },
-                        );
-                      });
-                    },
-                  );
-                },
-              );
-            },
-          );
-        },
-      );
-
-      const force = Var(vec3(0, 0, 0));
+      const force = vec3(0, 0, 0).toVar();
 
       If(sepCnt.greaterThan(0.0), () => {
         force.addAssign(
@@ -425,14 +414,13 @@ export function createWebGPUBoidsCompute(
       );
 
       // Predator avoidance (fountain/lateral peel around all active Kampachi)
-      const maxEvade = Var(float(0));
+      const maxEvade = float(0).toVar();
       const dangerR = float(15.0);
       const dangerRSq = dangerR.mul(dangerR);
-      Loop(
-        { start: 0, end: int(uPredCount), type: 'int', condition: '<' },
-        ({ i: pi }) => {
-          const pp = predPosNode.element(uint(pi)).xyz;
-          const pv = predVelNode.element(uint(pi)).xyz;
+      Loop(MAX_PREDATORS, ({ i }) => {
+        If(uint(i).lessThan(uint(uPredCount)), () => {
+          const pp = predPosNode.element(uint(i)).xyz;
+          const pv = predVelNode.element(uint(i)).xyz;
           const d = p.sub(pp);
           const dSq = dot(d, d);
           If(dSq.lessThan(dangerRSq).and(dSq.greaterThan(0.0001)), () => {
@@ -458,8 +446,8 @@ export function createWebGPUBoidsCompute(
             );
             maxEvade.assign(max(maxEvade, urgency));
           });
-        },
-      );
+        });
+      });
 
       // Soft ellipsoidal boundary containment
       const nBound = vec3(
@@ -486,7 +474,7 @@ export function createWebGPUBoidsCompute(
       });
 
       // Integrate velocity with natural pitch damping
-      const nextV = Var(v.add(force.mul(uDt)));
+      const nextV = v.add(force.mul(uDt)).toVar();
       const hSpeed = max(length(vec3(nextV.x, float(0), nextV.z)), 0.001);
       const maxVy = hSpeed.mul(0.446); // tan(0.42 rad)
       const clampedVy = clamp(nextV.y, maxVy.negate(), maxVy);

@@ -1,13 +1,12 @@
 import * as THREE from 'three';
 import {
   MeshBasicNodeMaterial,
-  PointsNodeMaterial,
+  SpriteNodeMaterial,
   type WebGPURenderer,
 } from 'three/webgpu';
 import {
   abs,
-  atan2,
-  attribute,
+  atan,
   cameraPosition,
   clamp,
   cos,
@@ -15,6 +14,7 @@ import {
   exp,
   float,
   fract,
+  instancedBufferAttribute,
   length,
   max,
   mix,
@@ -22,7 +22,6 @@ import {
   normalize,
   normalWorld,
   output,
-  pointUV,
   positionLocal,
   positionWorld,
   pow,
@@ -182,7 +181,7 @@ export function createUnderwaterEnvironmentWebGPU(
       opticsUniforms.uClarity,
       opticsUniforms.uBlueTint,
     );
-    const azim = atan2(dir.x, dir.z);
+    const azim = atan(dir.x, dir.z);
     const n1 = texture(
       waveTex,
       vec2(
@@ -425,43 +424,36 @@ export function createUnderwaterEnvironmentWebGPU(
     }
   };
 
-  // GPU Marine Snow (PointsNodeMaterial animated entirely on GPU)
+  // GPU Marine Snow (SpriteNodeMaterial + uv() — 100% WGSL compatible, zero GLSL gl_PointCoord!)
   const particleCount = 650;
-  const particlePositions = new Float32Array(particleCount * 3);
-  const particleSeeds = new Float32Array(particleCount);
+  const snowData = new Float32Array(particleCount * 4);
   for (let i = 0; i < particleCount; i++) {
-    particlePositions[i * 3] = (Math.random() - 0.5) * 130;
-    particlePositions[i * 3 + 1] = Math.random() * 72 - 32;
-    particlePositions[i * 3 + 2] = (Math.random() - 0.5) * 120;
-    particleSeeds[i] = Math.random() * Math.PI * 2;
+    const i4 = i * 4;
+    snowData[i4] = (Math.random() - 0.5) * 130;
+    snowData[i4 + 1] = Math.random() * 72 - 32;
+    snowData[i4 + 2] = (Math.random() - 0.5) * 120;
+    snowData[i4 + 3] = Math.random() * Math.PI * 2;
   }
 
-  const particleGeo = new THREE.BufferGeometry();
-  particleGeo.setAttribute(
-    'position',
-    new THREE.BufferAttribute(particlePositions, 3),
-  );
-  particleGeo.setAttribute(
-    'aSeed',
-    new THREE.BufferAttribute(particleSeeds, 1),
-  );
+  const snowAttr = new THREE.InstancedBufferAttribute(snowData, 4);
   const snowColor = uniform(new THREE.Color('#9ce4f8'));
-  const particleMat = new PointsNodeMaterial();
+  const particleMat = new SpriteNodeMaterial();
   particleMat.transparent = true;
   particleMat.depthWrite = false;
   particleMat.blending = THREE.AdditiveBlending;
   particleMat.fog = false;
   {
-    const aSeed = attribute('aSeed', 'float');
+    const pData = instancedBufferAttribute(snowAttr);
+    const aSeed = pData.w;
     const t = opticsUniforms.uTime;
-    const px = positionLocal.x.add(sin(t.mul(0.28).add(aSeed)).mul(1.4));
-    const pz = positionLocal.z.add(cos(t.mul(0.21).add(aSeed.mul(1.3))).mul(0.9));
+    const px = pData.x.add(sin(t.mul(0.28).add(aSeed)).mul(1.4));
+    const pz = pData.z.add(cos(t.mul(0.21).add(aSeed.mul(1.3))).mul(0.9));
     const speed = float(0.42).add(fract(aSeed.mul(0.618)).mul(0.35));
-    const py = mod(positionLocal.y.sub(t.mul(speed)).add(32.0), 72.0).sub(32.0);
+    const py = mod(pData.y.sub(t.mul(speed)).add(32.0), 72.0).sub(32.0);
     particleMat.positionNode = vec3(px, py, pz);
-    particleMat.sizeNode = float(2.5);
+    particleMat.scaleNode = float(0.28);
     particleMat.colorNode = snowColor;
-    const d = length(pointUV.sub(0.5)).mul(2.0);
+    const d = length(uv().sub(0.5)).mul(2.0);
     const soft = pow(max(float(1.0).sub(d), 0.0), 2.2);
     const viewDist = length(positionWorld.sub(cameraPosition));
     const fogFade = exp(
@@ -469,7 +461,11 @@ export function createUnderwaterEnvironmentWebGPU(
     );
     particleMat.opacityNode = soft.mul(0.36).mul(fogFade);
   }
-  const marineSnow = new THREE.Points(particleGeo, particleMat);
+  const marineSnow = new THREE.Sprite(particleMat) as THREE.Sprite & {
+    count: number;
+  };
+  marineSnow.count = particleCount;
+  marineSnow.frustumCulled = false;
   scene.add(marineSnow);
 
   let currentShadowSize = 1024;
@@ -566,7 +562,6 @@ export function createUnderwaterEnvironmentWebGPU(
     surfaceMat.dispose();
     for (const g of rayGeometries) g.dispose();
     rayMat.dispose();
-    particleGeo.dispose();
     particleMat.dispose();
     if (sunLight.shadow.map) {
       sunLight.shadow.map.dispose();
