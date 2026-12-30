@@ -2,7 +2,8 @@ import { useState } from 'react';
 import {
   BEHAVIOR_PRESETS,
   GRAPHICS_PRESETS,
-  MAX_BOIDS,
+  MAX_BOIDS_WEBGL2,
+  MAX_BOIDS_WEBGPU,
   MAX_PREDATORS,
   MIN_BOIDS,
   MIN_PREDATORS,
@@ -15,6 +16,7 @@ import type {
   GodRayQuality,
   GraphicsPresetId,
   GraphicsSettings,
+  RendererMode,
   SimulationStats,
 } from '../types/simulation';
 
@@ -24,6 +26,9 @@ interface ControlPanelProps {
   behaviorPreset: BehaviorPresetId;
   envParams: EnvironmentParams;
   graphics: GraphicsSettings;
+  rendererMode: RendererMode;
+  webGPUSupported: boolean;
+  fallbackNotice: string | null;
   cameraMode: CameraMode;
   onBehaviorChange: (patch: Partial<BehaviorParams>) => void;
   onCycleBehaviorPreset: () => void;
@@ -34,8 +39,27 @@ interface ControlPanelProps {
     preset: Exclude<GraphicsPresetId, 'custom'>,
   ) => void;
   onGraphicsChange: (patch: Partial<GraphicsSettings>) => void;
+  onRendererModeChange: (mode: RendererMode) => void;
   onToggleCameraMode: () => void;
   onReset: () => void;
+}
+
+const WEBGPU_QUICK_COUNTS = [1000, 10000, 50000, 100000] as const;
+
+function fishCountToCubicPos(count: number): number {
+  const norm = Math.max(
+    0,
+    Math.min(1, (count - MIN_BOIDS) / (MAX_BOIDS_WEBGPU - MIN_BOIDS)),
+  );
+  return Math.round(Math.cbrt(norm) * 1000);
+}
+
+function cubicPosToFishCount(pos: number): number {
+  const t = Math.max(0, Math.min(1, pos / 1000));
+  const raw = MIN_BOIDS + t * t * t * (MAX_BOIDS_WEBGPU - MIN_BOIDS);
+  return raw < 1000
+    ? Math.round(raw / 10) * 10
+    : Math.round(raw / 100) * 100;
 }
 
 type PanelTab = 'behavior' | 'environment' | 'graphics';
@@ -143,6 +167,9 @@ export function ControlPanel({
   behaviorPreset,
   envParams,
   graphics,
+  rendererMode,
+  webGPUSupported,
+  fallbackNotice,
   cameraMode,
   onBehaviorChange,
   onCycleBehaviorPreset,
@@ -151,6 +178,7 @@ export function ControlPanel({
   onRemovePredator,
   onSelectGraphicsPreset,
   onGraphicsChange,
+  onRendererModeChange,
   onToggleCameraMode,
   onReset,
 }: ControlPanelProps) {
@@ -379,15 +407,45 @@ export function ControlPanel({
             {langButton}
           </div>
 
-          <SliderRow
-            label={t.env.fishCount}
-            value={envParams.fishCount}
-            displayValue={String(envParams.fishCount)}
-            min={MIN_BOIDS}
-            max={MAX_BOIDS}
-            step={10}
-            onChange={(fishCount) => onEnvChange({ fishCount })}
-          />
+          {rendererMode === 'webgpu' ? (
+            <>
+              <SliderRow
+                label={t.env.fishCount}
+                value={fishCountToCubicPos(envParams.fishCount)}
+                displayValue={envParams.fishCount.toLocaleString()}
+                min={0}
+                max={1000}
+                step={1}
+                onChange={(pos) =>
+                  onEnvChange({ fishCount: cubicPosToFishCount(pos) })
+                }
+              />
+              <div className="quick-count-row">
+                {WEBGPU_QUICK_COUNTS.map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    className={`seg-btn ${
+                      envParams.fishCount === cnt ? 'active' : ''
+                    }`}
+                    onClick={() => onEnvChange({ fishCount: cnt })}
+                  >
+                    {cnt >= 1000 ? `${cnt / 1000}k` : String(cnt)}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <SliderRow
+              label={t.env.fishCount}
+              value={envParams.fishCount}
+              displayValue={envParams.fishCount.toLocaleString()}
+              min={MIN_BOIDS}
+              max={MAX_BOIDS_WEBGL2}
+              step={10}
+              onChange={(fishCount) => onEnvChange({ fishCount })}
+            />
+          )}
           <SliderRow
             label={t.env.predatorCount}
             value={envParams.predatorCount}
@@ -450,6 +508,41 @@ export function ControlPanel({
 
       {activeTab === 'graphics' && (
         <section className="panel-section">
+          <h2 className="section-label">RENDERER ENGINE</h2>
+          <div className="renderer-grid">
+            <button
+              type="button"
+              className={`glass-btn preset-btn ${
+                rendererMode === 'webgl2' ? 'active' : ''
+              }`}
+              onClick={() => onRendererModeChange('webgl2')}
+            >
+              WebGL2
+            </button>
+            <button
+              type="button"
+              className={`glass-btn preset-btn ${
+                rendererMode === 'webgpu' ? 'active' : ''
+              }`}
+              disabled={!webGPUSupported}
+              title={
+                webGPUSupported
+                  ? 'GPU Compute mode (up to 100,000 boids)'
+                  : 'WebGPU is not supported in this browser'
+              }
+              onClick={() => onRendererModeChange('webgpu')}
+            >
+              WebGPU (100k)
+            </button>
+          </div>
+          {fallbackNotice && (
+            <div className="fallback-notice">
+              WebGPU fallback: {fallbackNotice}
+            </div>
+          )}
+
+          <div className="panel-divider" />
+
           <div className="section-heading-row">
             <h2 className="section-label">GRAPHICS PRESET</h2>
             {graphics.preset === 'custom' && (

@@ -7,7 +7,7 @@ interface StatusBarProps {
 export function StatusBar({ stats }: StatusBarProps) {
   return (
     <div className="status-bar" aria-live="polite">
-      <span>Boids: {stats.boidsCount}</span>
+      <span>Boids: {stats.boidsCount.toLocaleString()}</span>
       <span className="status-sep">|</span>
       <span>Predator: {stats.predatorCount}</span>
       <span className="status-sep">|</span>

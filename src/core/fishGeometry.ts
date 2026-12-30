@@ -1561,15 +1561,31 @@ function createFishDepthMaterial(
   return depthMat;
 }
 
-export function createSardineAsset(): FishAssetBundle {
+export interface FishTextureSet {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  metalnessMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+}
+
+export interface FishGeometryAndTextures {
+  geometry: THREE.BufferGeometry;
+  halfLen: number;
+  textures: FishTextureSet;
+  disposeTextures: () => void;
+}
+
+export function createSardineGeometryAndTextures(
+  ultraLight = false,
+): FishGeometryAndTextures {
   const eyeT = 0.088;
   const eyeYOffsetFrac = 0.14;
 
   const { geometry, halfLen } = buildFishGeometry({
-    // Sleeker kamasu-leaning pelagic silhouette — Lv.1 optimized (~380 triangles/fish)
+    // Sleeker kamasu-leaning pelagic silhouette — Lv.1 (~380 tris) or GPU 100k (~148 tris)
     length: 3.45,
-    lengthSegs: 14,
-    radialSegs: 10,
+    lengthSegs: ultraLight ? 9 : 14,
+    radialSegs: ultraLight ? 6 : 10,
     heightAt: (t) => smoothProfile(t, 0.012, 0.34, 0.195, 0.036, 0.74, 1.52),
     widthAt: (t) => smoothProfile(t, 0.01, 0.31, 0.088, 0.018, 0.76, 1.44),
     spineYAt: (t) => Math.sin(t * Math.PI) * 0.012 - t * 0.005,
@@ -1593,12 +1609,79 @@ export function createSardineAsset(): FishAssetBundle {
     eyeRadius: 0.048,
     includeEyeDomes: false,
     thinFins: true,
-    finSegScale: 0.45,
+    finSegScale: ultraLight ? 0.3 : 0.45,
   });
 
   const eyeU = 0.02 + eyeT * 0.8;
   const eyeV = 0.5 + eyeYOffsetFrac * 0.48;
   const textures = createSardineTextures(eyeU, eyeV);
+
+  return {
+    geometry,
+    halfLen,
+    textures,
+    disposeTextures: () => {
+      textures.map.dispose();
+      textures.roughnessMap.dispose();
+      textures.metalnessMap.dispose();
+      textures.normalMap.dispose();
+    },
+  };
+}
+
+export function createKampachiGeometryAndTextures(): FishGeometryAndTextures {
+  const eyeT = 0.092;
+  const eyeYOffsetFrac = 0.14;
+
+  const { geometry, halfLen } = buildFishGeometry({
+    // Muscular greater amberjack (Seriola dumerili) scaled to realistic half-size proportion
+    length: 4.6,
+    lengthSegs: 40,
+    radialSegs: 28,
+    heightAt: (t) => smoothProfile(t, 0.07, 0.36, 0.78, 0.12, 0.88, 1.4),
+    widthAt: (t) => smoothProfile(t, 0.045, 0.32, 0.4, 0.07, 0.88, 1.34),
+    spineYAt: (t) => Math.sin(t * Math.PI) * 0.07 - t * 0.025,
+    tailLength: 1.275,
+    tailHalfSpan: 1.09,
+    tailForkDepth: 0.68,
+    dorsalStart: 0.28,
+    dorsalEnd: 0.44,
+    dorsalHeight: 0.43,
+    secondDorsal: { start: 0.46, end: 0.84, height: 0.36 },
+    analStart: 0.57,
+    analEnd: 0.84,
+    analHeight: 0.31,
+    pectoralPos: 0.23,
+    pectoralLength: 1.025,
+    pectoralSpan: 0.64,
+    pelvicPos: 0.32,
+    pelvicLength: 0.51,
+    pelvicHeight: 0.33,
+    eyeT,
+    eyeYOffsetFrac,
+    eyeRadius: 0.105,
+  });
+
+  const eyeU = 0.02 + eyeT * 0.8;
+  const eyeV = 0.5 + eyeYOffsetFrac * 0.48;
+  const textures = createKampachiTextures(eyeU, eyeV);
+
+  return {
+    geometry,
+    halfLen,
+    textures,
+    disposeTextures: () => {
+      textures.map.dispose();
+      textures.roughnessMap.dispose();
+      textures.metalnessMap.dispose();
+      textures.normalMap.dispose();
+    },
+  };
+}
+
+export function createSardineAsset(): FishAssetBundle {
+  const { geometry, halfLen, textures, disposeTextures } =
+    createSardineGeometryAndTextures(false);
 
   const uniforms: FishSwimUniforms = {
     uTime: { value: 0 },
@@ -1635,50 +1718,14 @@ export function createSardineAsset(): FishAssetBundle {
       geometry.dispose();
       material.dispose();
       depthMaterial.dispose();
-      textures.map.dispose();
-      textures.roughnessMap.dispose();
-      textures.metalnessMap.dispose();
-      textures.normalMap.dispose();
+      disposeTextures();
     },
   };
 }
 
 export function createKampachiAsset(): FishAssetBundle {
-  const eyeT = 0.092;
-  const eyeYOffsetFrac = 0.14;
-
-  const { geometry, halfLen } = buildFishGeometry({
-    // Muscular greater amberjack (Seriola dumerili) scaled to realistic half-size proportion
-    length: 4.6,
-    lengthSegs: 40,
-    radialSegs: 28,
-    heightAt: (t) => smoothProfile(t, 0.07, 0.36, 0.78, 0.12, 0.88, 1.4),
-    widthAt: (t) => smoothProfile(t, 0.045, 0.32, 0.4, 0.07, 0.88, 1.34),
-    spineYAt: (t) => Math.sin(t * Math.PI) * 0.07 - t * 0.025,
-    tailLength: 1.275,
-    tailHalfSpan: 1.09,
-    tailForkDepth: 0.68,
-    dorsalStart: 0.28,
-    dorsalEnd: 0.44,
-    dorsalHeight: 0.43,
-    secondDorsal: { start: 0.46, end: 0.84, height: 0.36 },
-    analStart: 0.57,
-    analEnd: 0.84,
-    analHeight: 0.31,
-    pectoralPos: 0.23,
-    pectoralLength: 1.025,
-    pectoralSpan: 0.64,
-    pelvicPos: 0.32,
-    pelvicLength: 0.51,
-    pelvicHeight: 0.33,
-    eyeT,
-    eyeYOffsetFrac,
-    eyeRadius: 0.105,
-  });
-
-  const eyeU = 0.02 + eyeT * 0.8;
-  const eyeV = 0.5 + eyeYOffsetFrac * 0.48;
-  const textures = createKampachiTextures(eyeU, eyeV);
+  const { geometry, halfLen, textures, disposeTextures } =
+    createKampachiGeometryAndTextures();
 
   const uniforms: FishSwimUniforms = {
     uTime: { value: 0 },
@@ -1720,10 +1767,7 @@ export function createKampachiAsset(): FishAssetBundle {
       geometry.dispose();
       material.dispose();
       depthMaterial.dispose();
-      textures.map.dispose();
-      textures.roughnessMap.dispose();
-      textures.metalnessMap.dispose();
-      textures.normalMap.dispose();
+      disposeTextures();
     },
   };
 }

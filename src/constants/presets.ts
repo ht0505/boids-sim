@@ -4,10 +4,13 @@ import type {
   EnvironmentParams,
   GraphicsPresetId,
   GraphicsSettings,
+  RendererMode,
 } from '../types/simulation';
 
 export const MIN_BOIDS = 50;
 export const MAX_BOIDS = 2000;
+export const MAX_BOIDS_WEBGL2 = MAX_BOIDS;
+export const MAX_BOIDS_WEBGPU = 100000;
 export const MIN_PREDATORS = 0;
 export const MAX_PREDATORS = 10;
 
@@ -149,4 +152,19 @@ export function detectInitialGraphicsPreset(): Exclude<
   }
 
   return 'standard';
+}
+
+export function isWebGPUSupported(): boolean {
+  return typeof navigator !== 'undefined' && 'gpu' in navigator;
+}
+
+export function detectInitialRendererMode(): RendererMode {
+  if (typeof window === 'undefined') {
+    return 'webgl2';
+  }
+  const param = new URLSearchParams(window.location.search).get('renderer');
+  if (param === 'webgpu' && isWebGPUSupported()) {
+    return 'webgpu';
+  }
+  return 'webgl2';
 }

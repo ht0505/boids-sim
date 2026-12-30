@@ -362,6 +362,29 @@ body,
 }
 
 /* Graphics controls */
+.renderer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.quick-count-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin-top: -4px;
+}
+
+.fallback-notice {
+  font-size: 10px;
+  line-height: 1.35;
+  color: #f6d59e;
+  background: rgba(118, 84, 34, 0.34);
+  border: 1px solid rgba(240, 194, 118, 0.32);
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+
 .preset-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

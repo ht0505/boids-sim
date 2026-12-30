@@ -6,6 +6,8 @@ export type BehaviorPresetId = 'baitBall' | 'calmSchool' | 'panic' | 'custom';
 
 export type CameraMode = 'freeOrbit' | 'followSchool' | 'predatorView';
 
+export type RendererMode = 'webgl2' | 'webgpu';
+
 export interface BehaviorParams {
   separation: number;
   alignment: number;

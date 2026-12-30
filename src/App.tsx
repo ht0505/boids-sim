@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { Suspense, lazy, useCallback, useState } from 'react';
 import { ControlPanel } from './components/ControlPanel';
 import { StatusBar } from './components/StatusBar';
 import { UnderwaterCanvas } from './components/UnderwaterCanvas';
@@ -6,10 +6,13 @@ import {
   BEHAVIOR_PRESETS,
   BEHAVIOR_PRESET_ORDER,
   GRAPHICS_PRESETS,
+  MAX_BOIDS_WEBGL2,
   MAX_PREDATORS,
   MIN_PREDATORS,
   createDefaultEnvironmentParams,
   detectInitialGraphicsPreset,
+  detectInitialRendererMode,
+  isWebGPUSupported,
 } from './constants/presets';
 import type {
   BehaviorParams,
@@ -18,14 +21,22 @@ import type {
   EnvironmentParams,
   GraphicsPresetId,
   GraphicsSettings,
+  RendererMode,
   SimulationStats,
 } from './types/simulation';
 
+const UnderwaterWebGPUCanvas = lazy(
+  () => import('./components/UnderwaterWebGPUCanvas'),
+);
+
 function createInitialState() {
   const detectedPreset = detectInitialGraphicsPreset();
+  const initialRenderer = detectInitialRendererMode();
   return {
     graphics: { ...GRAPHICS_PRESETS[detectedPreset].settings },
     envParams: createDefaultEnvironmentParams(detectedPreset),
+    rendererMode: initialRenderer,
+    webGPUSupported: isWebGPUSupported(),
   };
 }
 
@@ -41,6 +52,10 @@ export function App() {
     initial.envParams,
   );
   const [graphics, setGraphics] = useState<GraphicsSettings>(initial.graphics);
+  const [rendererMode, setRendererMode] = useState<RendererMode>(
+    initial.rendererMode,
+  );
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [cameraMode, setCameraMode] = useState<CameraMode>('freeOrbit');
   const [resetToken, setResetToken] = useState(0);
 
@@ -48,7 +63,10 @@ export function App() {
     fps: 60,
     boidsCount: initial.envParams.fishCount,
     predatorCount: initial.envParams.predatorCount,
-    rendererLabel: 'WebGL2 (Three.js)',
+    rendererLabel:
+      initial.rendererMode === 'webgpu'
+        ? 'WebGPU Compute (Three.js)'
+        : 'WebGL2 (Three.js)',
   });
 
   const handleBehaviorChange = useCallback((patch: Partial<BehaviorParams>) => {
@@ -137,22 +155,66 @@ export function App() {
     setResetToken((prev) => prev + 1);
   }, []);
 
+  const handleRendererModeChange = useCallback((nextMode: RendererMode) => {
+    setFallbackNotice(null);
+    setRendererMode(nextMode);
+    if (nextMode === 'webgl2') {
+      setEnvParams((prev) =>
+        prev.fishCount > MAX_BOIDS_WEBGL2
+          ? { ...prev, fishCount: MAX_BOIDS_WEBGL2 }
+          : prev,
+      );
+    }
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('renderer', nextMode);
+      window.history.replaceState({}, '', url.toString());
+    }
+  }, []);
+
+  const handleFallbackToWebGL2 = useCallback((reason: string) => {
+    setFallbackNotice(reason);
+    setRendererMode('webgl2');
+    setEnvParams((prev) =>
+      prev.fishCount > MAX_BOIDS_WEBGL2
+        ? { ...prev, fishCount: MAX_BOIDS_WEBGL2 }
+        : prev,
+    );
+  }, []);
+
   return (
     <main className="app-root">
-      <UnderwaterCanvas
-        behaviorParams={behaviorParams}
-        envParams={envParams}
-        graphics={graphics}
-        cameraMode={cameraMode}
-        resetToken={resetToken}
-        onStatsUpdate={setStats}
-      />
+      {rendererMode === 'webgpu' ? (
+        <Suspense fallback={null}>
+          <UnderwaterWebGPUCanvas
+            behaviorParams={behaviorParams}
+            envParams={envParams}
+            graphics={graphics}
+            cameraMode={cameraMode}
+            resetToken={resetToken}
+            onStatsUpdate={setStats}
+            onFallbackToWebGL2={handleFallbackToWebGL2}
+          />
+        </Suspense>
+      ) : (
+        <UnderwaterCanvas
+          behaviorParams={behaviorParams}
+          envParams={envParams}
+          graphics={graphics}
+          cameraMode={cameraMode}
+          resetToken={resetToken}
+          onStatsUpdate={setStats}
+        />
+      )}
       <ControlPanel
         stats={stats}
         behaviorParams={behaviorParams}
         behaviorPreset={behaviorPreset}
         envParams={envParams}
         graphics={graphics}
+        rendererMode={rendererMode}
+        webGPUSupported={initial.webGPUSupported}
+        fallbackNotice={fallbackNotice}
         cameraMode={cameraMode}
         onBehaviorChange={handleBehaviorChange}
         onCycleBehaviorPreset={handleCycleBehaviorPreset}
@@ -161,6 +223,7 @@ export function App() {
         onRemovePredator={handleRemovePredator}
         onSelectGraphicsPreset={handleSelectGraphicsPreset}
         onGraphicsChange={handleGraphicsChange}
+        onRendererModeChange={handleRendererModeChange}
         onToggleCameraMode={handleToggleCameraMode}
         onReset={handleReset}
       />

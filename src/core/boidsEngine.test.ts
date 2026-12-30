@@ -3,9 +3,12 @@ import {
   BEHAVIOR_PRESETS,
   GRAPHICS_PRESETS,
   MAX_BOIDS,
+  MAX_BOIDS_WEBGL2,
+  MAX_BOIDS_WEBGPU,
   MAX_PREDATORS,
   MIN_BOIDS,
   detectInitialGraphicsPreset,
+  detectInitialRendererMode,
 } from '../constants/presets';
 import { BoidsEngine } from './boidsEngine';
 
@@ -167,5 +170,11 @@ describe('Presets', () => {
   it('detectInitialGraphicsPreset returns a valid preset id', () => {
     const detected = detectInitialGraphicsPreset();
     expect(['mobile', 'standard', 'ultra']).toContain(detected);
+  });
+
+  it('defines WebGL2 and 100k WebGPU boid limits and safe renderer default', () => {
+    expect(MAX_BOIDS_WEBGL2).toBe(2000);
+    expect(MAX_BOIDS_WEBGPU).toBe(100000);
+    expect(['webgl2', 'webgpu']).toContain(detectInitialRendererMode());
   });
 });

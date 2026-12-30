@@ -140,7 +140,7 @@ float uwFbm(vec2 p) {
  *   A: organic caustic ridge net (0..255)
  * Replaces ~25 per-pixel FBM evaluations on the water surface and god rays with fast lookups.
  */
-function createTileableWaveTexture(size = 256): THREE.DataTexture {
+export function createTileableWaveTexture(size = 256): THREE.DataTexture {
   const heights = new Float32Array(size * size);
 
   const hashGrad = (ix: number, iy: number, period: number): [number, number] => {
