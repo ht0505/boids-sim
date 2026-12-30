@@ -345,6 +345,7 @@ body,
   gap: 6px;
 }
 
+.glass-btn.active,
 .preset-btn.active {
   background: rgba(78, 146, 186, 0.62);
   border-color: rgba(158, 222, 250, 0.62);

@@ -230,6 +230,15 @@ export function UnderwaterCanvas({
     const desiredTarget = new THREE.Vector3();
     const prevTarget = new THREE.Vector3();
     const deltaTarget = new THREE.Vector3();
+    const savedOrbitPos = camera.position.clone();
+    const savedOrbitTarget = controls.target.clone();
+    const predEyePos = new THREE.Vector3();
+    const predForward = new THREE.Vector3(1, 0, 0);
+    const smoothPredForward = new THREE.Vector3(1, 0, 0);
+    const predLookAt = new THREE.Vector3();
+    const predRight = new THREE.Vector3();
+    const rolledUp = new THREE.Vector3(0, 1, 0);
+    let prevCameraMode: CameraMode = cameraModeRef.current;
 
     let lastDpr = initialDpr;
     let lastWidth = initialW;
@@ -338,6 +347,38 @@ export function UnderwaterCanvas({
 
       const pCount = engine.predatorCount;
       predatorMesh.count = pCount;
+      const curCameraMode = cameraModeRef.current;
+      const inPredatorView = curCameraMode === 'predatorView' && pCount > 0;
+
+      // Transition cleanly into / out of first-person Predator View
+      if (curCameraMode !== prevCameraMode) {
+        if (curCameraMode === 'predatorView') {
+          savedOrbitPos.copy(camera.position);
+          savedOrbitTarget.copy(controls.target);
+          controls.enabled = false;
+          if (pCount > 0) {
+            smoothPredForward
+              .set(engine.predVelX[0], engine.predVelY[0], engine.predVelZ[0])
+              .normalize();
+            const pScale0 = engine.predScale[0];
+            camera.position.set(
+              engine.predPosX[0] + smoothPredForward.x * (4.2 * pScale0),
+              engine.predPosY[0] +
+                smoothPredForward.y * (4.2 * pScale0) +
+                0.45 * pScale0,
+              engine.predPosZ[0] + smoothPredForward.z * (4.2 * pScale0),
+            );
+          }
+        } else if (prevCameraMode === 'predatorView') {
+          camera.position.copy(savedOrbitPos);
+          controls.target.copy(savedOrbitTarget);
+          camera.up.set(0, 1, 0);
+          controls.enabled = true;
+          controls.update();
+        }
+        prevCameraMode = curCameraMode;
+      }
+
       for (let p = 0; p < pCount; p++) {
         const px = engine.predPosX[p];
         const py = engine.predPosY[p];
@@ -354,7 +395,8 @@ export function UnderwaterCanvas({
         bankQuat.setFromAxisAngle(zAxis, engine.predBank[p]);
         dummyQuat.multiply(bankQuat);
 
-        const s = engine.predScale[p];
+        // Hide host predator 0 mesh while viewing from its own eyes to prevent clipping
+        const s = inPredatorView && p === 0 ? 0 : engine.predScale[p];
         dummyScale.set(s, s, s);
         dummyMatrix.compose(dummyPos, dummyQuat, dummyScale);
         predatorMesh.setMatrixAt(p, dummyMatrix);
@@ -364,19 +406,59 @@ export function UnderwaterCanvas({
       predAmpAttr.needsUpdate = true;
       predBendAttr.needsUpdate = true;
 
-      if (cameraModeRef.current === 'followSchool') {
-        prevTarget.copy(controls.target);
-        desiredTarget.set(
-          engine.schoolCenter.x,
-          engine.schoolCenter.y + 1.5,
-          engine.schoolCenter.z,
-        );
-        controls.target.lerp(desiredTarget, 1 - Math.exp(-2.8 * dt));
-        deltaTarget.subVectors(controls.target, prevTarget);
-        camera.position.add(deltaTarget);
+      // Smoothly transition FOV (wide hunting FOV in Predator View)
+      const targetFov = inPredatorView ? 64 : 46;
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5.0 * dt));
+        camera.updateProjectionMatrix();
       }
 
-      controls.update();
+      if (inPredatorView) {
+        predForward.set(engine.predVelX[0], engine.predVelY[0], engine.predVelZ[0]);
+        if (predForward.lengthSq() > 0.0001) {
+          predForward.normalize();
+        }
+        smoothPredForward
+          .lerp(predForward, 1 - Math.exp(-9.0 * dt))
+          .normalize();
+
+        const pScale0 = engine.predScale[0];
+        predEyePos.set(
+          engine.predPosX[0] + smoothPredForward.x * (4.2 * pScale0),
+          engine.predPosY[0] +
+            smoothPredForward.y * (4.2 * pScale0) +
+            0.45 * pScale0,
+          engine.predPosZ[0] + smoothPredForward.z * (4.2 * pScale0),
+        );
+        camera.position.lerp(predEyePos, 1 - Math.exp(-18.0 * dt));
+
+        // Subtle banking roll synced to predator turns
+        predRight.crossVectors(smoothPredForward, upVec).normalize();
+        rolledUp
+          .copy(upVec)
+          .addScaledVector(predRight, engine.predBank[0] * 0.42)
+          .normalize();
+        camera.up.copy(rolledUp);
+
+        predLookAt.copy(camera.position).addScaledVector(smoothPredForward, 26);
+        camera.lookAt(predLookAt);
+      } else {
+        camera.up.set(0, 1, 0);
+        if (curCameraMode === 'followSchool') {
+          prevTarget.copy(controls.target);
+          desiredTarget.set(
+            engine.schoolCenter.x,
+            engine.schoolCenter.y + 1.5,
+            engine.schoolCenter.z,
+          );
+          controls.target.lerp(desiredTarget, 1 - Math.exp(-2.8 * dt));
+          deltaTarget.subVectors(controls.target, prevTarget);
+          camera.position.add(deltaTarget);
+        }
+        if (controls.enabled) {
+          controls.update();
+        }
+      }
       environment.update(elapsed, curEnv, curGraphics);
 
       if (curGraphics.bloom) {

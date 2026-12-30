@@ -68,7 +68,13 @@ export function App() {
   }, []);
 
   const handleEnvChange = useCallback((patch: Partial<EnvironmentParams>) => {
-    setEnvParams((prev) => ({ ...prev, ...patch }));
+    setEnvParams((prev) => {
+      const next = { ...prev, ...patch };
+      if (next.predatorCount === 0) {
+        setCameraMode((mode) => (mode === 'predatorView' ? 'freeOrbit' : mode));
+      }
+      return next;
+    });
   }, []);
 
   const handleAddPredator = useCallback(() => {
@@ -79,10 +85,16 @@ export function App() {
   }, []);
 
   const handleRemovePredator = useCallback(() => {
-    setEnvParams((prev) => ({
-      ...prev,
-      predatorCount: Math.max(MIN_PREDATORS, prev.predatorCount - 1),
-    }));
+    setEnvParams((prev) => {
+      const nextCount = Math.max(MIN_PREDATORS, prev.predatorCount - 1);
+      if (nextCount === 0) {
+        setCameraMode((mode) => (mode === 'predatorView' ? 'freeOrbit' : mode));
+      }
+      return {
+        ...prev,
+        predatorCount: nextCount,
+      };
+    });
   }, []);
 
   const handleSelectGraphicsPreset = useCallback(
@@ -109,9 +121,16 @@ export function App() {
   );
 
   const handleToggleCameraMode = useCallback(() => {
-    setCameraMode((prev) =>
-      prev === 'freeOrbit' ? 'followSchool' : 'freeOrbit',
-    );
+    setCameraMode((prev) => {
+      if (prev === 'freeOrbit') return 'followSchool';
+      if (prev === 'followSchool') {
+        setEnvParams((env) =>
+          env.predatorCount === 0 ? { ...env, predatorCount: 1 } : env,
+        );
+        return 'predatorView';
+      }
+      return 'freeOrbit';
+    });
   }, []);
 
   const handleReset = useCallback(() => {

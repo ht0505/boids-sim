@@ -4,7 +4,7 @@ export type GodRayQuality = 'off' | 'low' | 'medium' | 'high';
 
 export type BehaviorPresetId = 'baitBall' | 'calmSchool' | 'panic' | 'custom';
 
-export type CameraMode = 'freeOrbit' | 'followSchool';
+export type CameraMode = 'freeOrbit' | 'followSchool' | 'predatorView';
 
 export interface BehaviorParams {
   separation: number;

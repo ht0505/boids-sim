@@ -76,7 +76,11 @@ export function ControlPanel({
       : BEHAVIOR_PRESETS[behaviorPreset].label;
 
   const cameraLabel =
-    cameraMode === 'freeOrbit' ? 'Free Orbit' : 'Follow School';
+    cameraMode === 'freeOrbit'
+      ? 'Free Orbit'
+      : cameraMode === 'followSchool'
+        ? 'Follow School'
+        : 'Predator View';
 
   if (!isOpen) {
     return (
@@ -258,7 +262,9 @@ export function ControlPanel({
             </button>
             <button
               type="button"
-              className="glass-btn"
+              className={`glass-btn ${
+                cameraMode === 'predatorView' ? 'active' : ''
+              }`}
               onClick={onToggleCameraMode}
             >
               Camera: {cameraLabel}
