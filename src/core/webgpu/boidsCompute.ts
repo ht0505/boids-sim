@@ -40,6 +40,7 @@ import {
   WORLD_BOUNDS,
 } from '../../constants/presets';
 import type { BehaviorParams, Vec3 } from '../../types/simulation';
+import { PredatorAI } from '../predatorAI';
 
 // Fixed-bucket 3D spatial hash grid for O(N) scaling up to 100,000 boids
 const GRID_X = 24;
@@ -191,20 +192,23 @@ export function createWebGPUBoidsCompute(
   const cellCount = instancedArray(GRID_CELLS, 'uint').toAtomic();
   const cellIndices = instancedArray(GRID_CELLS * CELL_CAP, 'uint');
 
+  const schoolCenter: Vec3 = { x: 2, y: WORLD_BOUNDS.centerY + 0.5, z: 0 };
+
   // Predators (max 10 Kampachi packed in uniformArray -> 0 storage buffer slots!)
+  const predatorAI = new PredatorAI(initialPredatorCount, schoolCenter);
   const predators: PredatorState = {
-    posX: new Float32Array(MAX_PREDATORS),
-    posY: new Float32Array(MAX_PREDATORS),
-    posZ: new Float32Array(MAX_PREDATORS),
-    velX: new Float32Array(MAX_PREDATORS),
-    velY: new Float32Array(MAX_PREDATORS),
-    velZ: new Float32Array(MAX_PREDATORS),
-    bank: new Float32Array(MAX_PREDATORS),
-    scale: new Float32Array(MAX_PREDATORS),
-    swimPhase: new Float32Array(MAX_PREDATORS),
-    swimAmp: new Float32Array(MAX_PREDATORS),
-    turnBend: new Float32Array(MAX_PREDATORS),
-    count: clampJs(Math.round(initialPredatorCount), 0, MAX_PREDATORS),
+    posX: predatorAI.posX,
+    posY: predatorAI.posY,
+    posZ: predatorAI.posZ,
+    velX: predatorAI.velX,
+    velY: predatorAI.velY,
+    velZ: predatorAI.velZ,
+    bank: predatorAI.bank,
+    scale: predatorAI.scale,
+    swimPhase: predatorAI.swimPhase,
+    swimAmp: predatorAI.swimAmp,
+    turnBend: predatorAI.turnBend,
+    count: predatorAI.count,
   };
 
   const predPosUniforms = Array.from(
@@ -218,130 +222,28 @@ export function createWebGPUBoidsCompute(
   const predPosArray = uniformArray(predPosUniforms);
   const predVelArray = uniformArray(predVelUniforms);
 
-  const schoolCenter: Vec3 = { x: 2, y: WORLD_BOUNDS.centerY + 0.5, z: 0 };
-
-  // Per-predator independent personality & patrol traits
-  const predOrbitDir = new Float32Array(MAX_PREDATORS);
-  const predOrbitFreq = new Float32Array(MAX_PREDATORS);
-  const predOrbitPhase = new Float32Array(MAX_PREDATORS);
-  const predOrbitRadius = new Float32Array(MAX_PREDATORS);
-  const predYBias = new Float32Array(MAX_PREDATORS);
-  const predStrikeFreq = new Float32Array(MAX_PREDATORS);
-  const predStrikePhase = new Float32Array(MAX_PREDATORS);
-  const predSpeedScale = new Float32Array(MAX_PREDATORS);
-  const predWanderFreq = new Float32Array(MAX_PREDATORS);
-
-  const assignPredatorTraits = (p: number) => {
-    predOrbitDir[p] = p % 2 === 0 ? 1 : -1;
-    predOrbitFreq[p] = 0.18 + Math.random() * 0.2;
-    predOrbitPhase[p] =
-      (p / MAX_PREDATORS) * Math.PI * 2 + Math.random() * 1.1;
-    predOrbitRadius[p] = 9.5 + Math.random() * 9.0;
-    predYBias[p] = (Math.random() - 0.5) * 13.0;
-    predStrikeFreq[p] = 0.32 + Math.random() * 0.36;
-    predStrikePhase[p] = Math.random() * Math.PI * 2;
-    predSpeedScale[p] = 0.88 + Math.random() * 0.3;
-    predWanderFreq[p] = 0.17 + Math.random() * 0.24;
-  };
-
-  const spawnPredator = (
-    p: number,
-    activePredCount: number,
-    isHeroReset = false,
-  ) => {
-    assignPredatorTraits(p);
-
-    if (isHeroReset && p === 0) {
-      predators.posX[p] = -14.2;
-      predators.posY[p] = 2.4;
-      predators.posZ[p] = 10.5;
-      predators.velX[p] = 8.8;
-      predators.velY[p] = -0.5;
-      predators.velZ[p] = -1.8;
-      predators.scale[p] = 1.12;
-    } else {
-      const cx = schoolCenter.x;
-      const cy = schoolCenter.y;
-      const cz = schoolCenter.z;
-
-      let bestX = cx + 26;
-      let bestY = cy;
-      let bestZ = cz;
-      let bestMinDistSq = -1;
-      let chosenAngle = Math.random() * Math.PI * 2;
-
-      for (let attempt = 0; attempt < 16; attempt++) {
-        const ang =
-          (p / Math.max(MAX_PREDATORS, 1)) * Math.PI * 2 +
-          attempt * 1.618 +
-          Math.random() * 0.9;
-        const r = 22 + Math.random() * 12;
-        const candX = cx + Math.cos(ang) * r;
-        const candY = clampJs(cy + (Math.random() - 0.5) * 20, -14, 14);
-        const candZ = cz + Math.sin(ang) * r;
-
-        let minDistSq = Infinity;
-        for (let q = 0; q < activePredCount; q++) {
-          if (q === p) continue;
-          const dx = candX - predators.posX[q];
-          const dy = candY - predators.posY[q];
-          const dz = candZ - predators.posZ[q];
-          const dSq = dx * dx + dy * dy + dz * dz;
-          if (dSq < minDistSq) minDistSq = dSq;
-        }
-
-        if (minDistSq > bestMinDistSq) {
-          bestMinDistSq = minDistSq;
-          bestX = candX;
-          bestY = candY;
-          bestZ = candZ;
-          chosenAngle = ang;
-        }
-        if (minDistSq >= 144) break;
-      }
-
-      const dir = predOrbitDir[p];
-      const spd = 8.4 * predSpeedScale[p];
-      predators.posX[p] = bestX;
-      predators.posY[p] = bestY;
-      predators.posZ[p] = bestZ;
-      predators.velX[p] =
-        (-Math.sin(chosenAngle) * dir - Math.cos(chosenAngle) * 0.35) * spd;
-      predators.velY[p] = (Math.random() - 0.5) * 1.8;
-      predators.velZ[p] =
-        (Math.cos(chosenAngle) * dir - Math.sin(chosenAngle) * 0.35) * spd;
-      predators.scale[p] = p === 0 ? 1.12 : 0.86 + Math.random() * 0.28;
-    }
-
-    predators.bank[p] = 0;
-    predators.swimPhase[p] = Math.random() * Math.PI * 2;
-    predators.swimAmp[p] = 0.85 + Math.random() * 0.25;
-    predators.turnBend[p] = 0;
-    predPosUniforms[p].set(
-      predators.posX[p],
-      predators.posY[p],
-      predators.posZ[p],
-      1,
-    );
-    predVelUniforms[p].set(
-      predators.velX[p],
-      predators.velY[p],
-      predators.velZ[p],
-      predators.scale[p],
-    );
-  };
-
-  const resetPredators = () => {
-    for (let p = 0; p < MAX_PREDATORS; p++) {
-      spawnPredator(p, p, true);
+  const syncPredatorUniformRange = (start: number, end: number) => {
+    for (let p = start; p < end; p++) {
+      predPosUniforms[p].set(
+        predatorAI.posX[p],
+        predatorAI.posY[p],
+        predatorAI.posZ[p],
+        1,
+      );
+      predVelUniforms[p].set(
+        predatorAI.velX[p],
+        predatorAI.velY[p],
+        predatorAI.velZ[p],
+        predatorAI.scale[p],
+      );
     }
   };
-  resetPredators();
+  syncPredatorUniformRange(0, MAX_PREDATORS);
 
   const uDt = uniform(0.016);
   const uTime = uniform(0);
   const uActiveCount = uniform(activeCount);
-  const uPredCount = uniform(predators.count);
+  const uPredCount = uniform(predatorAI.count);
   const uSeparation = uniform(1.8);
   const uAlignment = uniform(1.2);
   const uCohesion = uniform(1.5);
@@ -783,15 +685,12 @@ export function createWebGPUBoidsCompute(
 
   const setCounts = (fishCount: number, predatorCount: number) => {
     const nextFish = clampJs(Math.round(fishCount), 50, maxBoids);
-    const prevPred = predators.count;
-    const nextPred = clampJs(Math.round(predatorCount), 0, MAX_PREDATORS);
+    const prevPred = predatorAI.count;
+    const nextPred = predatorAI.setCount(predatorCount, schoolCenter);
     predators.count = nextPred;
     uPredCount.value = nextPred;
-
     if (nextPred > prevPred) {
-      for (let p = prevPred; p < nextPred; p++) {
-        spawnPredator(p, p, false);
-      }
+      syncPredatorUniformRange(prevPred, nextPred);
     }
 
     if (nextFish !== activeCount) {
@@ -811,15 +710,9 @@ export function createWebGPUBoidsCompute(
   const stepCPU = (rawDt: number, predatorCount: number) => {
     const dt = clampJs(rawDt, 0.001, 0.05);
     elapsed += dt;
-    const prevPred = predators.count;
-    const nextPred = clampJs(Math.round(predatorCount), 0, MAX_PREDATORS);
+    const nextPred = predatorAI.setCount(predatorCount, schoolCenter);
     predators.count = nextPred;
     uPredCount.value = nextPred;
-    if (nextPred > prevPred) {
-      for (let p = prevPred; p < nextPred; p++) {
-        spawnPredator(p, p, false);
-      }
-    }
 
     schoolCenter.x = 2.0 + Math.sin(elapsed * 0.14) * 3.5;
     schoolCenter.y =
@@ -827,132 +720,8 @@ export function createWebGPUBoidsCompute(
     schoolCenter.z = Math.sin(elapsed * 0.11) * 3.0;
     uCenter.value.set(schoolCenter.x, schoolCenter.y, schoolCenter.z);
 
-    const pCount = predators.count;
-    for (let p = 0; p < pCount; p++) {
-      const px = predators.posX[p];
-      const py = predators.posY[p];
-      const pz = predators.posZ[p];
-      const oldVx = predators.velX[p];
-      const oldVy = predators.velY[p];
-      const oldVz = predators.velZ[p];
-
-      // Independent hunt cadence, patrol direction, radius, depth bias, and speed per Kampachi
-      const cycle = Math.sin(elapsed * predStrikeFreq[p] + predStrikePhase[p]);
-      const isStriking = clampJs((cycle - 0.15) / 0.85, 0, 1);
-
-      const patrolAngle =
-        elapsed * predOrbitFreq[p] * predOrbitDir[p] + predOrbitPhase[p];
-      const orbitRadius =
-        predOrbitRadius[p] * (1 - isStriking * 0.72) +
-        Math.sin(elapsed * predWanderFreq[p] + p * 1.9) * 3.5;
-      const depthBob =
-        predYBias[p] * (1 - isStriking * 0.45) +
-        Math.sin(patrolAngle * 0.72 + predStrikePhase[p]) * 4.5;
-
-      const tx = schoolCenter.x + Math.cos(patrolAngle) * orbitRadius;
-      const ty = schoolCenter.y + depthBob;
-      const tz = schoolCenter.z + Math.sin(patrolAngle) * orbitRadius;
-
-      let fx = 0;
-      let fy = 0;
-      let fz = 0;
-      const toTx = tx - px;
-      const toTy = ty - py;
-      const toTz = tz - pz;
-      const tDist = Math.hypot(toTx, toTy, toTz);
-      if (tDist > 0.01) {
-        const gain = (8.6 + isStriking * 5.2) * predSpeedScale[p];
-        fx += (toTx / tDist) * gain;
-        fy += (toTy / tDist) * gain * 0.65;
-        fz += (toTz / tDist) * gain;
-      }
-
-      // Strong predator-predator separation prevents clumping/mirroring
-      for (let q = 0; q < pCount; q++) {
-        if (q === p) continue;
-        const dx = px - predators.posX[q];
-        const dy = py - predators.posY[q];
-        const dz = pz - predators.posZ[q];
-        const dSq = dx * dx + dy * dy + dz * dz;
-        if (dSq < 196 && dSq > 0.001) {
-          const d = Math.sqrt(dSq);
-          const rep = (1 - d / 14) * 36.0;
-          fx += (dx / d) * rep;
-          fy += (dy / d) * rep;
-          fz += (dz / d) * rep;
-        }
-      }
-
-      // Soft ellipsoidal boundary containment matching BoidsEngine
-      const nx = px / (WORLD_BOUNDS.rx * 0.78);
-      const ny = (py - WORLD_BOUNDS.centerY) / (WORLD_BOUNDS.ry * 0.72);
-      const nz = pz / (WORLD_BOUNDS.rz * 0.78);
-      const nDist = Math.hypot(nx, ny, nz);
-      if (nDist > 0.74) {
-        const push = (nDist - 0.74) * 52.0;
-        fx -= (nx / nDist) * push;
-        fy -= (ny / nDist) * push * 1.35;
-        fz -= (nz / nDist) * push;
-      }
-
-      const fMag = Math.hypot(fx, fy, fz);
-      const maxF = 10.5 + isStriking * 3.2;
-      if (fMag > maxF) {
-        fx = (fx / fMag) * maxF;
-        fy = (fy / fMag) * maxF;
-        fz = (fz / fMag) * maxF;
-      }
-
-      let vx = oldVx + fx * dt;
-      let vy = clampJs(oldVy + fy * dt, -3.6, 3.6);
-      let vz = oldVz + fz * dt;
-      const targetSpeed = (7.2 + isStriking * 5.8) * predSpeedScale[p];
-      const spd = Math.hypot(vx, vy, vz);
-      if (spd > 0.001) {
-        const blended = spd + (targetSpeed - spd) * Math.min(1, dt * 2.6);
-        vx = (vx / spd) * blended;
-        vy = (vy / spd) * blended;
-        vz = (vz / spd) * blended;
-      }
-
-      predators.velX[p] = vx;
-      predators.velY[p] = vy;
-      predators.velZ[p] = vz;
-      predators.posX[p] = px + vx * dt;
-      predators.posY[p] = clampJs(py + vy * dt, -18, 18);
-      predators.posZ[p] = pz + vz * dt;
-
-      const oldH = Math.hypot(oldVx, oldVz) || 1;
-      const newH = Math.hypot(vx, vz) || 1;
-      const sinTurn = (oldVx * vz - oldVz * vx) / (oldH * newH);
-      const angRate = sinTurn / dt;
-
-      predators.bank[p] +=
-        (clampJs(angRate * 0.28, -0.44, 0.44) - predators.bank[p]) *
-        Math.min(1, dt * 4.2);
-      predators.turnBend[p] +=
-        (clampJs(-angRate * 0.36, -1.0, 1.0) - predators.turnBend[p]) *
-        Math.min(1, dt * 5.5);
-      predators.swimPhase[p] =
-        (predators.swimPhase[p] + dt * (4.2 + isStriking * 3.8)) %
-        (Math.PI * 2);
-      predators.swimAmp[p] +=
-        (0.72 + isStriking * 0.65 - predators.swimAmp[p]) *
-        Math.min(1, dt * 3.8);
-
-      predPosUniforms[p].set(
-        predators.posX[p],
-        predators.posY[p],
-        predators.posZ[p],
-        1,
-      );
-      predVelUniforms[p].set(
-        predators.velX[p],
-        predators.velY[p],
-        predators.velZ[p],
-        predators.scale[p],
-      );
-    }
+    predatorAI.step(dt, elapsed, schoolCenter);
+    syncPredatorUniformRange(0, nextPred);
   };
 
   const syncUniforms = (dt: number, params: BehaviorParams) => {
@@ -974,7 +743,8 @@ export function createWebGPUBoidsCompute(
     (boidAttrB.array as Float32Array).set(boidData);
     boidAttrA.needsUpdate = true;
     boidAttrB.needsUpdate = true;
-    resetPredators();
+    predatorAI.reset(schoolCenter);
+    syncPredatorUniformRange(0, MAX_PREDATORS);
   };
 
   const dispose = () => {

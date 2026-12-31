@@ -2,10 +2,10 @@ import {
   MAX_BOIDS,
   MAX_PREDATORS,
   MIN_BOIDS,
-  MIN_PREDATORS,
   WORLD_BOUNDS,
 } from '../constants/presets';
 import type { BehaviorParams, Vec3 } from '../types/simulation';
+import { PredatorAI, type PreyTargetSampler } from './predatorAI';
 
 const HASH_TABLE_SIZE = 8192;
 const HASH_MASK = HASH_TABLE_SIZE - 1;
@@ -56,149 +56,57 @@ export class BoidsEngine {
   private readonly accZ = new Float32Array(MAX_BOIDS);
   private readonly evadeIntensity = new Float32Array(MAX_BOIDS);
 
-  // Predator SoA buffers
-  public readonly predPosX = new Float32Array(MAX_PREDATORS);
-  public readonly predPosY = new Float32Array(MAX_PREDATORS);
-  public readonly predPosZ = new Float32Array(MAX_PREDATORS);
+  // Predator SoA buffers (aliased directly to PredatorAI buffers)
+  private readonly predators: PredatorAI;
+  public readonly predPosX: Float32Array;
+  public readonly predPosY: Float32Array;
+  public readonly predPosZ: Float32Array;
 
-  public readonly predVelX = new Float32Array(MAX_PREDATORS);
-  public readonly predVelY = new Float32Array(MAX_PREDATORS);
-  public readonly predVelZ = new Float32Array(MAX_PREDATORS);
+  public readonly predVelX: Float32Array;
+  public readonly predVelY: Float32Array;
+  public readonly predVelZ: Float32Array;
 
-  public readonly predSwimPhase = new Float32Array(MAX_PREDATORS);
-  public readonly predSwimAmp = new Float32Array(MAX_PREDATORS);
-  public readonly predTurnBend = new Float32Array(MAX_PREDATORS);
-  public readonly predScale = new Float32Array(MAX_PREDATORS);
-  public readonly predBank = new Float32Array(MAX_PREDATORS);
+  public readonly predSwimPhase: Float32Array;
+  public readonly predSwimAmp: Float32Array;
+  public readonly predTurnBend: Float32Array;
+  public readonly predScale: Float32Array;
+  public readonly predBank: Float32Array;
 
-  // Per-predator independent personality & patrol traits
-  private readonly predOrbitDir = new Float32Array(MAX_PREDATORS);
-  private readonly predOrbitFreq = new Float32Array(MAX_PREDATORS);
-  private readonly predOrbitPhase = new Float32Array(MAX_PREDATORS);
-  private readonly predOrbitRadius = new Float32Array(MAX_PREDATORS);
-  private readonly predYBias = new Float32Array(MAX_PREDATORS);
-  private readonly predStrikeFreq = new Float32Array(MAX_PREDATORS);
-  private readonly predStrikePhase = new Float32Array(MAX_PREDATORS);
-  private readonly predSpeedScale = new Float32Array(MAX_PREDATORS);
-  private readonly predWanderFreq = new Float32Array(MAX_PREDATORS);
-  private initialized = false;
+  private readonly instCenter: Vec3 = { x: 0, y: 0, z: 0 };
 
   // Fixed-capacity spatial hash grid
   private readonly cellHead = new Int32Array(HASH_TABLE_SIZE);
   private readonly boidNext = new Int32Array(MAX_BOIDS);
 
   public boidCount = 550;
-  public predatorCount = 1;
+  public get predatorCount(): number {
+    return this.predators.count;
+  }
   public readonly schoolCenter: Vec3 = { x: 2, y: -1.5, z: 0 };
 
   private elapsed = 0;
 
   constructor(initialBoidCount = 550, initialPredatorCount = 1) {
+    this.predators = new PredatorAI(initialPredatorCount, this.schoolCenter);
+    this.predPosX = this.predators.posX;
+    this.predPosY = this.predators.posY;
+    this.predPosZ = this.predators.posZ;
+    this.predVelX = this.predators.velX;
+    this.predVelY = this.predators.velY;
+    this.predVelZ = this.predators.velZ;
+    this.predSwimPhase = this.predators.swimPhase;
+    this.predSwimAmp = this.predators.swimAmp;
+    this.predTurnBend = this.predators.turnBend;
+    this.predScale = this.predators.scale;
+    this.predBank = this.predators.bank;
+
     this.setCounts(initialBoidCount, initialPredatorCount);
     this.reset();
-    this.initialized = true;
-  }
-
-  private assignPredatorTraits(p: number): void {
-    this.predOrbitDir[p] = p % 2 === 0 ? 1 : -1;
-    this.predOrbitFreq[p] = 0.18 + Math.random() * 0.2;
-    this.predOrbitPhase[p] = (p / MAX_PREDATORS) * Math.PI * 2 + Math.random() * 1.1;
-    this.predOrbitRadius[p] = 9.5 + Math.random() * 9.0;
-    this.predYBias[p] = (Math.random() - 0.5) * 13.0;
-    this.predStrikeFreq[p] = 0.32 + Math.random() * 0.36;
-    this.predStrikePhase[p] = Math.random() * Math.PI * 2;
-    this.predSpeedScale[p] = 0.88 + Math.random() * 0.3;
-    this.predWanderFreq[p] = 0.17 + Math.random() * 0.24;
-  }
-
-  private spawnPredator(p: number, activeCount: number, isHeroReset = false): void {
-    this.assignPredatorTraits(p);
-
-    if (isHeroReset && p === 0) {
-      this.predPosX[p] = -14.2;
-      this.predPosY[p] = 2.4;
-      this.predPosZ[p] = 10.5;
-      this.predVelX[p] = 8.8;
-      this.predVelY[p] = -0.5;
-      this.predVelZ[p] = -1.8;
-      this.predScale[p] = 1.12;
-    } else {
-      const cx = this.schoolCenter.x;
-      const cy = this.schoolCenter.y;
-      const cz = this.schoolCenter.z;
-
-      let bestX = cx + 26;
-      let bestY = cy;
-      let bestZ = cz;
-      let bestMinDistSq = -1;
-      let chosenAngle = Math.random() * Math.PI * 2;
-
-      for (let attempt = 0; attempt < 16; attempt++) {
-        const ang =
-          (p / Math.max(MAX_PREDATORS, 1)) * Math.PI * 2 +
-          attempt * 1.618 +
-          Math.random() * 0.9;
-        const r = 22 + Math.random() * 12;
-        const candX = cx + Math.cos(ang) * r;
-        const candY = clamp(
-          cy + (Math.random() - 0.5) * 20,
-          -14,
-          14,
-        );
-        const candZ = cz + Math.sin(ang) * r;
-
-        let minDistSq = Infinity;
-        for (let q = 0; q < activeCount; q++) {
-          if (q === p) continue;
-          const dx = candX - this.predPosX[q];
-          const dy = candY - this.predPosY[q];
-          const dz = candZ - this.predPosZ[q];
-          const dSq = dx * dx + dy * dy + dz * dz;
-          if (dSq < minDistSq) minDistSq = dSq;
-        }
-
-        if (minDistSq > bestMinDistSq) {
-          bestMinDistSq = minDistSq;
-          bestX = candX;
-          bestY = candY;
-          bestZ = candZ;
-          chosenAngle = ang;
-        }
-        if (minDistSq >= 144) break; // >= 12 units away from every active predator
-      }
-
-      const dir = this.predOrbitDir[p];
-      const spd = 8.4 * this.predSpeedScale[p];
-      this.predPosX[p] = bestX;
-      this.predPosY[p] = bestY;
-      this.predPosZ[p] = bestZ;
-      this.predVelX[p] = (-Math.sin(chosenAngle) * dir - Math.cos(chosenAngle) * 0.35) * spd;
-      this.predVelY[p] = (Math.random() - 0.5) * 1.8;
-      this.predVelZ[p] = (Math.cos(chosenAngle) * dir - Math.sin(chosenAngle) * 0.35) * spd;
-      this.predScale[p] = p === 0 ? 1.12 : 0.86 + Math.random() * 0.28;
-    }
-
-    this.predSwimPhase[p] = Math.random() * Math.PI * 2;
-    this.predSwimAmp[p] = 0.85 + Math.random() * 0.25;
-    this.predTurnBend[p] = 0;
-    this.predBank[p] = 0;
   }
 
   public setCounts(boidCount: number, predatorCount: number): void {
-    const prevPred = this.predatorCount;
-    const nextPred = clamp(
-      Math.round(predatorCount),
-      MIN_PREDATORS,
-      MAX_PREDATORS,
-    );
     this.boidCount = clamp(Math.round(boidCount), MIN_BOIDS, MAX_BOIDS);
-    this.predatorCount = nextPred;
-
-    if (this.initialized && nextPred > prevPred) {
-      for (let p = prevPred; p < nextPred; p++) {
-        this.spawnPredator(p, p, false);
-      }
-    }
+    this.predators.setCount(predatorCount, this.schoolCenter);
   }
 
   public reset(): void {
@@ -246,9 +154,7 @@ export class BoidsEngine {
     this.schoolCenter.z = centerZ;
 
     // Hero Kampachi cruises prominently into the left-center midground; others spawn distinctly
-    for (let p = 0; p < MAX_PREDATORS; p++) {
-      this.spawnPredator(p, p, true);
-    }
+    this.predators.reset(this.schoolCenter);
   }
 
   public step(rawDt: number, params: BehaviorParams): void {
@@ -292,6 +198,9 @@ export class BoidsEngine {
     const instCenterX = count > 0 ? sumX / count : 0;
     const instCenterY = count > 0 ? sumY / count : WORLD_BOUNDS.centerY;
     const instCenterZ = count > 0 ? sumZ / count : 0;
+    this.instCenter.x = instCenterX;
+    this.instCenter.y = instCenterY;
+    this.instCenter.z = instCenterZ;
 
     const centerLerp = 1 - Math.exp(-3.0 * dt);
     this.schoolCenter.x += (instCenterX - this.schoolCenter.x) * centerLerp;
@@ -576,182 +485,43 @@ export class BoidsEngine {
     }
 
     // 4. Update predators (majestic Kampachi hunting cycles)
-    this.updatePredators(dt, instCenterX, instCenterY, instCenterZ);
+    this.predators.step(
+      dt,
+      this.elapsed,
+      this.instCenter,
+      this.samplePreyTarget,
+    );
   }
 
-  private updatePredators(
-    dt: number,
-    schoolX: number,
-    schoolY: number,
-    schoolZ: number,
-  ): void {
-    const pCount = this.predatorCount;
+  private readonly samplePreyTarget: PreyTargetSampler = (
+    predatorIndex,
+    searchX,
+    searchY,
+    searchZ,
+    out,
+  ) => {
     const bCount = this.boidCount;
-
-    for (let p = 0; p < pCount; p++) {
-      const px = this.predPosX[p];
-      const py = this.predPosY[p];
-      const pz = this.predPosZ[p];
-      const oldVx = this.predVelX[p];
-      const oldVy = this.predVelY[p];
-      const oldVz = this.predVelZ[p];
-
-      // Independent cyclic hunt rhythm: each Kampachi stalks, strikes, and glides differently
-      const cycle = Math.sin(
-        this.elapsed * this.predStrikeFreq[p] + this.predStrikePhase[p],
-      );
-      const isStriking = clamp((cycle - 0.15) / 0.85, 0, 1);
-
-      let targetX = schoolX;
-      let targetY = schoolY;
-      let targetZ = schoolZ;
-
-      const patrolAngle =
-        this.elapsed * this.predOrbitFreq[p] * this.predOrbitDir[p] +
-        this.predOrbitPhase[p];
-      const orbitRadius =
-        this.predOrbitRadius[p] * (1 - isStriking * 0.72) +
-        Math.sin(this.elapsed * this.predWanderFreq[p] + p * 1.9) * 3.5;
-      const depthBob =
-        this.predYBias[p] * (1 - isStriking * 0.45) +
-        Math.sin(patrolAngle * 0.72 + this.predStrikePhase[p]) * 4.5;
-
-      if (bCount > 0) {
-        const stride = Math.max(1, Math.floor(bCount / 90));
-        let bestDistSq = Infinity;
-        let nearX = schoolX;
-        let nearY = schoolY;
-        let nearZ = schoolZ;
-
-        // Distinct prey-sector bias so predators pick different parts of the school
-        const sectorAngle = patrolAngle + p * 1.3;
-        const focusX = schoolX + Math.cos(sectorAngle) * 10.0;
-        const focusY = schoolY + this.predYBias[p] * 0.6;
-        const focusZ = schoolZ + Math.sin(sectorAngle) * 10.0;
-
-        for (let i = p % stride; i < bCount; i += stride) {
-          const dx = this.posX[i] - (px * 0.55 + focusX * 0.45);
-          const dy = this.posY[i] - (py * 0.55 + focusY * 0.45);
-          const dz = this.posZ[i] - (pz * 0.55 + focusZ * 0.45);
-          const dSq = dx * dx + dy * dy + dz * dz;
-          if (dSq < bestDistSq) {
-            bestDistSq = dSq;
-            nearX = this.posX[i];
-            nearY = this.posY[i];
-            nearZ = this.posZ[i];
-          }
-        }
-
-        targetX =
-          nearX * (0.38 + isStriking * 0.36) +
-          schoolX * (0.62 - isStriking * 0.36) +
-          Math.cos(patrolAngle) * orbitRadius;
-        targetY = nearY * 0.38 + schoolY * 0.62 + depthBob;
-        targetZ =
-          nearZ * (0.38 + isStriking * 0.36) +
-          schoolZ * (0.62 - isStriking * 0.36) +
-          Math.sin(patrolAngle) * orbitRadius;
+    if (bCount <= 0) return false;
+    const stride = Math.max(1, Math.floor(bCount / 90));
+    let bestDistSq = Infinity;
+    let nearX = this.instCenter.x;
+    let nearY = this.instCenter.y;
+    let nearZ = this.instCenter.z;
+    for (let i = predatorIndex % stride; i < bCount; i += stride) {
+      const dx = this.posX[i] - searchX;
+      const dy = this.posY[i] - searchY;
+      const dz = this.posZ[i] - searchZ;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        nearX = this.posX[i];
+        nearY = this.posY[i];
+        nearZ = this.posZ[i];
       }
-
-      let fx = 0;
-      let fy = 0;
-      let fz = 0;
-
-      const toTx = targetX - px;
-      const toTy = targetY - py;
-      const toTz = targetZ - pz;
-      const tDist = Math.hypot(toTx, toTy, toTz);
-      if (tDist > 0.01) {
-        const chaseGain = (8.6 + isStriking * 5.2) * this.predSpeedScale[p];
-        fx += (toTx / tDist) * chaseGain;
-        fy += (toTy / tDist) * chaseGain * 0.65;
-        fz += (toTz / tDist) * chaseGain;
-      }
-
-      // Strong predator-predator separation prevents clumping/mirroring
-      for (let q = 0; q < pCount; q++) {
-        if (q === p) continue;
-        const dx = px - this.predPosX[q];
-        const dy = py - this.predPosY[q];
-        const dz = pz - this.predPosZ[q];
-        const dSq = dx * dx + dy * dy + dz * dz;
-        if (dSq < 196 && dSq > 0.001) {
-          const d = Math.sqrt(dSq);
-          const repulse = (1 - d / 14) * 36.0;
-          fx += (dx / d) * repulse;
-          fy += (dy / d) * repulse;
-          fz += (dz / d) * repulse;
-        }
-      }
-
-      const nx = px / (WORLD_BOUNDS.rx * 0.78);
-      const ny = (py - WORLD_BOUNDS.centerY) / (WORLD_BOUNDS.ry * 0.72);
-      const nz = pz / (WORLD_BOUNDS.rz * 0.78);
-      const nDist = Math.hypot(nx, ny, nz);
-      if (nDist > 0.74) {
-        const push = (nDist - 0.74) * 52.0;
-        fx -= (nx / nDist) * push;
-        fy -= (ny / nDist) * push * 1.35;
-        fz -= (nz / nDist) * push;
-      }
-
-      const forceMag = Math.hypot(fx, fy, fz);
-      const maxPredForce = 10.5 + isStriking * 3.2;
-      if (forceMag > maxPredForce) {
-        const s = maxPredForce / forceMag;
-        fx *= s;
-        fy *= s;
-        fz *= s;
-      }
-
-      let vx = oldVx + fx * dt;
-      let vy = oldVy + fy * dt;
-      let vz = oldVz + fz * dt;
-
-      const targetSpeed = (7.2 + isStriking * 5.8) * this.predSpeedScale[p];
-      const speed = Math.hypot(vx, vy, vz);
-      if (speed > 0.001) {
-        const blendedSpeed = speed + (targetSpeed - speed) * Math.min(1, dt * 2.6);
-        const s = blendedSpeed / speed;
-        vx *= s;
-        vy *= s;
-        vz *= s;
-      } else {
-        vx = targetSpeed;
-        vy = 0;
-        vz = 0;
-      }
-
-      vy = clamp(vy, -3.6, 3.6);
-
-      this.predVelX[p] = vx;
-      this.predVelY[p] = vy;
-      this.predVelZ[p] = vz;
-
-      this.predPosX[p] = px + vx * dt;
-      this.predPosY[p] = clamp(py + vy * dt, -18, 18);
-      this.predPosZ[p] = pz + vz * dt;
-
-      const oldH = Math.hypot(oldVx, oldVz) || 1;
-      const newH = Math.hypot(vx, vz) || 1;
-      const sinTurn = (oldVx * vz - oldVz * vx) / (oldH * newH);
-      const angularRate = sinTurn / dt;
-
-      const targetBank = clamp(angularRate * 0.28, -0.44, 0.44);
-      this.predBank[p] +=
-        (targetBank - this.predBank[p]) * Math.min(1, dt * 4.2);
-
-      const targetBend = clamp(-angularRate * 0.36, -1.0, 1.0);
-      this.predTurnBend[p] +=
-        (targetBend - this.predTurnBend[p]) * Math.min(1, dt * 5.5);
-
-      const freq = 4.2 + isStriking * 3.8;
-      this.predSwimPhase[p] =
-        (this.predSwimPhase[p] + dt * freq) % (Math.PI * 2);
-
-      const targetAmp = 0.72 + isStriking * 0.65;
-      this.predSwimAmp[p] +=
-        (targetAmp - this.predSwimAmp[p]) * Math.min(1, dt * 3.8);
     }
-  }
+    out.x = nearX;
+    out.y = nearY;
+    out.z = nearZ;
+    return true;
+  };
 }
